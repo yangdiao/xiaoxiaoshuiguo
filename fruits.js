@@ -1,7 +1,7 @@
 /* High-definition 3D glossy cartoon fruit sprites matching reference-level2.jpg.
  * Each painter renders on a 160x160 offscreen canvas centered at (80, 80).
  */
-const FRUITS = [
+var FRUITS = [
   { id: "strawberry", name: "草莓", paint: paintStrawberry },
   { id: "peach", name: "桃子", paint: paintPeach },
   { id: "blueberry", name: "蓝莓", paint: paintBlueberry },

@@ -7,10 +7,9 @@
 
 // Support CommonJS require when launched directly by WeChat / Douyin Mini Game runtime
 const _root = typeof GameGlobal !== "undefined" ? GameGlobal : typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : {};
-let _fruitMod = null;
-if (typeof require === "function") {
+if (typeof FRUITS === "undefined" && typeof require === "function") {
   try {
-    _fruitMod = require("./fruits.js");
+    const _fruitMod = require("./fruits.js");
     if (_fruitMod) {
       _root.FRUITS = _fruitMod.FRUITS;
       _root.buildFruitSprites = _fruitMod.buildFruitSprites;
@@ -18,9 +17,9 @@ if (typeof require === "function") {
     }
   } catch (_) {}
 }
-const FRUITS = (_fruitMod && _fruitMod.FRUITS) || _root.FRUITS;
-const buildFruitSprites = (_fruitMod && _fruitMod.buildFruitSprites) || _root.buildFruitSprites;
-const ensureRoundRect = (_fruitMod && _fruitMod.ensureRoundRect) || _root.ensureRoundRect;
+var FRUITS = typeof FRUITS !== "undefined" ? FRUITS : _root.FRUITS;
+var buildFruitSprites = typeof buildFruitSprites !== "undefined" ? buildFruitSprites : _root.buildFruitSprites;
+var ensureRoundRect = typeof ensureRoundRect !== "undefined" ? ensureRoundRect : _root.ensureRoundRect;
 
 function nowMs() {
   if (typeof performance !== "undefined" && typeof performance.now === "function") {
