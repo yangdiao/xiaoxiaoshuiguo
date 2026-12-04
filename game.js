@@ -100,8 +100,12 @@ const Platform = {
         c.height = H;
       }
     } else {
-      c.width = W;
-      c.height = H;
+      this.dpr = Math.min(2, Math.max(1, (typeof window !== "undefined" && window.devicePixelRatio) || 1));
+      c.width = Math.round(W * this.dpr);
+      c.height = Math.round(H * this.dpr);
+      this.viewScale = this.dpr;
+      this.offsetX = 0;
+      this.offsetY = 0;
     }
 
     // Enable share menu in WeChat / Douyin
@@ -281,9 +285,13 @@ const Audio = {
   muted: false,
   bgmMuted: false,
   bgm: null,
+  bgmSource: null,
   files: {},
+  rawBuffers: {},
+  buffers: {},
   loadFiles() {
-    ["pick", "locked", "clear", "combo", "combo1", "combo2", "combo3", "combo4", "combo5", "win", "fail", "tool", "ice_break"].forEach((name) => {
+    const names = ["pick", "locked", "clear", "combo", "combo1", "combo2", "combo3", "combo4", "combo5", "win", "fail", "tool", "ice_break"];
+    names.forEach((name) => {
       if (Platform.api && typeof Platform.api.createInnerAudioContext === "function") {
         try {
           const ia = Platform.api.createInnerAudioContext();
@@ -291,6 +299,17 @@ const Audio = {
           this.files[name] = { kind: "inner", instance: ia };
           return;
         } catch (_) {}
+      }
+      if (typeof fetch === "function") {
+        fetch("assets/audio/" + name + ".wav")
+          .then((r) => (r.ok ? r.arrayBuffer() : null))
+          .then((buf) => {
+            if (buf) {
+              this.rawBuffers[name] = buf;
+              if (this.ctx) this.decodeOne(name);
+            }
+          })
+          .catch(() => {});
       }
       if (typeof window !== "undefined" && typeof window.Audio === "function") {
         try {
@@ -311,14 +330,29 @@ const Audio = {
         b.volume = 0.36;
         this.bgm = { kind: "inner", instance: b };
       } catch (_) {}
-    } else if (typeof window !== "undefined" && typeof window.Audio === "function") {
-      try {
-        const b = new window.Audio("assets/audio/bgm.wav");
-        b.loop = true;
-        b.volume = 0.36;
-        b.preload = "auto";
-        this.bgm = { kind: "html", instance: b };
-      } catch (_) {}
+    } else {
+      if (typeof window !== "undefined" && typeof window.Audio === "function") {
+        try {
+          const b = new window.Audio("assets/audio/bgm.wav");
+          b.loop = true;
+          b.volume = 0.36;
+          b.preload = "auto";
+          this.bgm = { kind: "html", instance: b };
+        } catch (_) {}
+      } else {
+        this.bgm = { kind: "buffer" };
+      }
+      if (typeof fetch === "function") {
+        fetch("assets/audio/bgm.wav")
+          .then((r) => (r.ok ? r.arrayBuffer() : null))
+          .then((buf) => {
+            if (buf) {
+              this.rawBuffers.bgm = buf;
+              if (this.ctx) this.decodeOne("bgm");
+            }
+          })
+          .catch(() => {});
+      }
     }
 
     // Auto-pause/resume BGM on WeChat/Douyin Mini Game show/hide
@@ -331,14 +365,61 @@ const Audio = {
       }
     }
   },
+  decodeOne(name) {
+    if (!this.ctx || this.buffers[name] || !this.rawBuffers[name]) return;
+    const raw = this.rawBuffers[name];
+    delete this.rawBuffers[name];
+    try {
+      this.ctx.decodeAudioData(
+        raw.slice(0),
+        (decoded) => {
+          this.buffers[name] = decoded;
+          if (name === "bgm" && !this.muted && !this.bgmMuted && !this.bgmSource) {
+            this.startBgm();
+          }
+        },
+        () => {}
+      );
+    } catch (_) {}
+  },
+  decodeAllPending() {
+    if (!this.ctx) return;
+    Object.keys(this.rawBuffers).forEach((k) => this.decodeOne(k));
+  },
   startBgm() {
+    const ac = this.ensure();
     if (this.muted || this.bgmMuted || !this.bgm) return;
+    if (this.bgm.kind === "inner") {
+      try {
+        const p = this.bgm.instance.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch (_) {}
+      return;
+    }
+    if (ac && this.buffers.bgm) {
+      if (this.bgmSource) return;
+      try {
+        const src = ac.createBufferSource();
+        const gain = ac.createGain();
+        src.buffer = this.buffers.bgm;
+        src.loop = true;
+        gain.gain.value = 0.36;
+        src.connect(gain).connect(ac.destination);
+        src.start(0);
+        this.bgmSource = src;
+        return;
+      } catch (_) {}
+    }
     try {
       const p = this.bgm.instance.play();
       if (p && typeof p.catch === "function") p.catch(() => {});
     } catch (_) {}
   },
   pauseBgm() {
+    if (this.bgmSource) {
+      try { this.bgmSource.stop(); } catch (_) {}
+      this.bgmSource = null;
+    }
     if (!this.bgm) return;
     try { this.bgm.instance.pause(); } catch (_) {}
   },
@@ -346,8 +427,13 @@ const Audio = {
     if (this.muted || typeof window === "undefined") return null;
     const Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) return null;
-    if (!this.ctx) this.ctx = new Ctx();
-    if (this.ctx.state === "suspended") this.ctx.resume();
+    if (!this.ctx) {
+      this.ctx = new Ctx();
+      this.decodeAllPending();
+    }
+    if (this.ctx.state === "suspended") {
+      try { this.ctx.resume(); } catch (_) {}
+    }
     return this.ctx;
   },
   tone(freq, dur, type = "sine", gain = 0.08, delay = 0) {
@@ -375,6 +461,16 @@ const Audio = {
         return;
       } catch (_) {}
     }
+    const ac = this.ensure();
+    if (ac && this.buffers[name]) {
+      try {
+        const src = ac.createBufferSource();
+        src.buffer = this.buffers[name];
+        src.connect(ac.destination);
+        src.start(0);
+        return;
+      } catch (_) {}
+    }
     if (entry && entry.kind === "html" && entry.instance.dataset.ready === "1") {
       try {
         entry.instance.currentTime = 0;
@@ -382,17 +478,21 @@ const Audio = {
         return;
       } catch (_) {}
     }
-    // Web Audio fallback
+    // Web Audio fallback (covers all sound keys including combo1..5 and ice_break)
     if (name === "pick") {
       this.tone(540, 0.07, "sine", 0.08);
       this.tone(760, 0.08, "triangle", 0.06, 0.04);
     } else if (name === "locked") {
       this.tone(190, 0.06, "sawtooth", 0.06);
       this.tone(145, 0.08, "square", 0.05, 0.05);
+    } else if (name === "ice_break") {
+      [1200, 1680, 980, 1920].forEach((f, i) => this.tone(f, 0.06, "triangle", 0.09, i * 0.025));
     } else if (name === "clear") {
       [523, 659, 784, 1046].forEach((f, i) => this.tone(f, 0.14, "triangle", 0.09, i * 0.045));
-    } else if (name === "combo") {
-      [659, 784, 988, 1318].forEach((f, i) => this.tone(f, 0.14, "triangle", 0.1, i * 0.04));
+    } else if (name && name.indexOf("combo") === 0) {
+      const step = parseInt(name.replace("combo", ""), 10) || 1;
+      const mult = 1 + (step - 1) * 0.08;
+      [659, 784, 988, 1318].forEach((f, i) => this.tone(f * mult, 0.14, "triangle", 0.1, i * 0.04));
     } else if (name === "tool") {
       [440, 587, 740].forEach((f, i) => this.tone(f, 0.1, "sine", 0.07, i * 0.045));
     } else if (name === "win") {
