@@ -1,0 +1,46 @@
+{
+  "description": "消消水果 - 微信小游戏工程配置",
+  "compileType": "game",
+  "libVersion": "3.3.4",
+  "appid": "wx38b9429d348e629f",
+  "projectname": "xiaoxiaoshuiguo",
+  "setting": {
+    "urlCheck": false,
+    "es6": true,
+    "enhance": true,
+    "minified": true,
+    "uglifyFileName": false,
+    "postcss": false,
+    "compileWorklet": false,
+    "uploadWithSourceMap": true,
+    "packNpmManually": false,
+    "packNpmRelationList": [],
+    "minifyWXSS": true,
+    "minifyWXML": true,
+    "localPlugins": false,
+    "disableUseStrict": false,
+    "useCompilerPlugins": false,
+    "condition": false,
+    "babelSetting": {
+      "ignore": [],
+      "disablePlugins": [],
+      "outputPath": ""
+    }
+  },
+  "simulatorPluginLibVersion": {},
+  "packOptions": {
+    "ignore": [
+      {
+        "type": "file",
+        "value": "levels.js"
+      },
+      {
+        "type": "file",
+        "value": "PUBLISH.md"
+      }
+    ],
+    "include": []
+  },
+  "isGameTourist": false,
+  "editorSetting": {}
+}

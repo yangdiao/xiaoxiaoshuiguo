@@ -1,0 +1,82 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  height: 100%;
+  background: radial-gradient(circle at 50% 25%, #1c538e, #091d36);
+  color: #16324a;
+  font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+}
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+#stage {
+  position: relative;
+  height: 100vh;
+  aspect-ratio: 9 / 16;
+  max-width: 100vw;
+  background: #87d0f6;
+  box-shadow: 0 20px 60px rgba(0, 12, 32, 0.55);
+  overflow: hidden;
+}
+#game {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+#overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(12, 36, 68, 0.56);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#overlay.hidden { display: none; }
+.card {
+  width: min(84%, 430px);
+  background: linear-gradient(180deg, #fffdf6 0%, #fff2d6 100%);
+  border: 6px solid #3c6210;
+  outline: 4px solid #a6e22e;
+  border-radius: 32px;
+  padding: 28px 24px 24px;
+  text-align: center;
+  box-shadow: 0 20px 48px rgba(8, 28, 56, 0.42), inset 0 4px 0 #ffffff;
+}
+.card h1 {
+  font-size: 36px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  color: #fffef2;
+  -webkit-text-stroke: 6px #4a5d13;
+  paint-order: stroke fill;
+  text-shadow: 0 4px 0 rgba(45, 62, 10, 0.45);
+}
+.card p {
+  margin: 14px 0 22px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: #354c63;
+}
+#ov-actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+#ov-actions button {
+  border: 3px solid #204d0a;
+  background: linear-gradient(180deg, #b5ea3f 0%, #8ed124 65%, #73b618 100%);
+  color: white;
+  font-size: 19px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  padding: 12px 24px;
+  border-radius: 18px;
+  cursor: pointer;
+  -webkit-text-stroke: 3.5px #1b4508;
+  paint-order: stroke fill;
+  box-shadow: 0 5px 0 #1b4508, inset 0 3px 0 rgba(255, 255, 255, 0.65);
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+#ov-actions button:hover { filter: brightness(1.05); }
+#ov-actions button:active { transform: translateY(3px); box-shadow: 0 2px 0 #1b4508; }

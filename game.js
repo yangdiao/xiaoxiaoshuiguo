@@ -1,0 +1,3056 @@
+/* 消消水果
+ * Cross-platform Funnel Slot Match (Web + WeChat Mini Game `wx` + Douyin Mini Game `tt`).
+ * - Pure Canvas 2D UI & modals (zero DOM dependency in mini-game runtime).
+ * - 4-Crate vertical stack + adjacent 2-fruit pair clear + chain reaction.
+ * - Real downward drop-until-blocked physics (fruits stay where they land).
+ */
+
+// Support CommonJS require when launched directly by WeChat / Douyin Mini Game runtime
+const _root = typeof GameGlobal !== "undefined" ? GameGlobal : typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : {};
+let _fruitMod = null;
+if (typeof require === "function") {
+  try {
+    _fruitMod = require("./fruits.js");
+    if (_fruitMod) {
+      _root.FRUITS = _fruitMod.FRUITS;
+      _root.buildFruitSprites = _fruitMod.buildFruitSprites;
+      _root.ensureRoundRect = _fruitMod.ensureRoundRect;
+    }
+  } catch (_) {}
+}
+const FRUITS = (_fruitMod && _fruitMod.FRUITS) || _root.FRUITS;
+const buildFruitSprites = (_fruitMod && _fruitMod.buildFruitSprites) || _root.buildFruitSprites;
+const ensureRoundRect = (_fruitMod && _fruitMod.ensureRoundRect) || _root.ensureRoundRect;
+
+function nowMs() {
+  if (typeof performance !== "undefined" && typeof performance.now === "function") {
+    return performance.now();
+  }
+  return Date.now();
+}
+
+const W = 720;
+const H = 1280;
+const SLOT_LIMIT = 4;
+const CLEAR_COUNT = 2;
+const COMBO_WINDOW = 2200;
+const SAVE_KEY = "xiaoxiaoshuiguo-save-v1";
+const TOOL_COST = 80;
+
+const IMAGE_NAMES = [
+  "bg", "funnel", "slot", "title", "btn", "gear", "coin", "clear"
+];
+
+/**
+ * Unified Platform Adapter for Browser, WeChat Mini Game (wx), and Douyin Mini Game (tt)
+ */
+const Platform = {
+  api: typeof wx !== "undefined" ? wx : typeof tt !== "undefined" ? tt : null,
+  name: typeof tt !== "undefined" ? "tt" : typeof wx !== "undefined" ? "wx" : "web",
+  safeTop: 0,
+  dpr: 1,
+  viewScale: 1,
+  offsetX: 0,
+  offsetY: 0,
+  winW: W,
+  winH: H,
+  sidebarClaimed: false,
+  rewardedAd: null,
+
+  initCanvas() {
+    let c = null;
+    const hasDom = typeof document !== "undefined" && typeof document.getElementById === "function";
+    if (hasDom) {
+      c = document.getElementById("game");
+    }
+    if (!c && this.api && typeof this.api.createCanvas === "function") {
+      c = this.api.createCanvas();
+    }
+    if (!c && typeof canvas !== "undefined") {
+      c = canvas;
+    }
+
+    if (this.api && typeof this.api.getSystemInfoSync === "function" && (!hasDom || !document.getElementById("game"))) {
+      try {
+        const sys = this.api.getSystemInfoSync();
+        this.winW = (sys && sys.windowWidth) || 375;
+        this.winH = (sys && sys.windowHeight) || 667;
+        this.dpr = Math.min(3, Math.max(1, (sys && sys.pixelRatio) || 2));
+        c.width = Math.round(this.winW * this.dpr);
+        c.height = Math.round(this.winH * this.dpr);
+        this.viewScale = Math.min(c.width / W, c.height / H);
+        this.offsetX = (c.width - W * this.viewScale) / 2;
+        this.offsetY = (c.height - H * this.viewScale) / 2;
+
+        let clearTopCssPx = (sys && sys.safeArea && sys.safeArea.top) || 0;
+        if (typeof this.api.getMenuButtonBoundingClientRect === "function") {
+          try {
+            const rect = this.api.getMenuButtonBoundingClientRect();
+            if (rect && rect.bottom) {
+              clearTopCssPx = Math.max(clearTopCssPx, rect.bottom + 8);
+            }
+          } catch (_) {}
+        }
+        const clearTopCanvasPx = clearTopCssPx * this.dpr;
+        const logicalClearTop = (clearTopCanvasPx - this.offsetY) / this.viewScale;
+        if (logicalClearTop > 92) {
+          this.safeTop = Math.min(48, Math.round(logicalClearTop - 92));
+        }
+      } catch (_) {
+        c.width = W;
+        c.height = H;
+      }
+    } else {
+      c.width = W;
+      c.height = H;
+    }
+
+    // Enable share menu in WeChat / Douyin
+    if (this.api && typeof this.api.showShareMenu === "function") {
+      try {
+        this.api.showShareMenu({ withShareTicket: true, menus: ["shareAppMessage", "shareTimeline"] });
+      } catch (_) {}
+    }
+    return c;
+  },
+
+  getStorage(key) {
+    if (this.api && typeof this.api.getStorageSync === "function") {
+      try {
+        const v = this.api.getStorageSync(key);
+        if (v) return typeof v === "string" ? JSON.parse(v) : v;
+      } catch (_) {}
+    }
+    if (typeof localStorage !== "undefined") {
+      try {
+        return JSON.parse(localStorage.getItem(key) || "null");
+      } catch (_) {}
+    }
+    return null;
+  },
+
+  setStorage(key, val) {
+    const str = JSON.stringify(val);
+    if (this.api && typeof this.api.setStorageSync === "function") {
+      try { this.api.setStorageSync(key, str); } catch (_) {}
+    }
+    if (typeof localStorage !== "undefined") {
+      try { localStorage.setItem(key, str); } catch (_) {}
+    }
+  },
+
+  vibrate(type = "light") {
+    if (Audio.muted) return;
+    if (this.api) {
+      if (type === "heavy" && typeof this.api.vibrateLong === "function") {
+        try { this.api.vibrateLong(); return; } catch (_) {}
+      }
+      if (typeof this.api.vibrateShort === "function") {
+        try { this.api.vibrateShort({ type }); return; } catch (_) {}
+      }
+    }
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      try { navigator.vibrate(type === "heavy" ? 35 : 12); } catch (_) {}
+    }
+  },
+
+  bindTouch(canvasEl, handler) {
+    // In WeChat/Douyin Mini Game without DOM, use wx.onTouchStart
+    if (this.api && typeof this.api.onTouchStart === "function" && (typeof document === "undefined" || !document.getElementById || !document.getElementById("game"))) {
+      this.api.onTouchStart((res) => {
+        const touch = (res.touches && res.touches[0]) || (res.changedTouches && res.changedTouches[0]);
+        if (!touch) return;
+        const cx = touch.clientX * this.dpr;
+        const cy = touch.clientY * this.dpr;
+        handler({
+          x: (cx - this.offsetX) / this.viewScale,
+          y: (cy - this.offsetY) / this.viewScale,
+        });
+      });
+      return;
+    }
+    // Browser pointerdown
+    if (canvasEl && typeof canvasEl.addEventListener === "function") {
+      canvasEl.addEventListener("pointerdown", (evt) => {
+        const rect = canvasEl.getBoundingClientRect();
+        handler({
+          x: ((evt.clientX - rect.left) / rect.width) * W,
+          y: ((evt.clientY - rect.top) / rect.height) * H,
+        });
+      });
+    }
+  },
+};
+
+function buildLevels() {
+  const presets = [
+    { total: 12, kinds: 3, cols: 6, parSec: 25, tutorial: true },
+    { total: 174, kinds: 12, cols: 7, parSec: 170 },
+  ];
+  for (let i = 2; i < 30; i++) {
+    const groups = Math.min(60, 14 + i * 2);
+    const total = groups * 2; // Guaranteed even number of fruits for pair clearing
+    const kinds = Math.min(FRUITS.length, 6 + Math.floor(i / 3));
+    const cols = total >= 80 ? 7 : 6;
+    const parSec = Math.round(total * 0.85);
+    presets.push({ total, kinds, cols, parSec });
+  }
+  return presets;
+}
+
+const LEVELS = buildLevels();
+const canvas = Platform.initCanvas();
+const ctx = canvas.getContext("2d");
+if (typeof ensureRoundRect === "function") ensureRoundRect(ctx);
+
+// Hide legacy DOM overlay if present in index.html—all modals are now rendered on Canvas!
+if (typeof document !== "undefined" && typeof document.getElementById === "function") {
+  const domOv = document.getElementById("overlay");
+  if (domOv) domOv.classList.add("hidden");
+}
+
+const sprites = buildFruitSprites();
+const images = {};
+
+function imgReady(name) {
+  const img = images[name];
+  return img && img.ready ? img : null;
+}
+
+function loadSave() {
+  const raw = Platform.getStorage(SAVE_KEY);
+  if (raw && typeof raw.unlocked === "number") {
+    return {
+      level: Math.max(0, Math.min(LEVELS.length - 1, raw.level || 0)),
+      unlocked: Math.max(2, Math.min(LEVELS.length, raw.unlocked)),
+      coins: typeof raw.coins === "number" ? raw.coins : 200,
+      stars: raw.stars && typeof raw.stars === "object" ? raw.stars : {},
+      fruitStats: raw.fruitStats && typeof raw.fruitStats === "object" ? raw.fruitStats : {},
+      claimedFruits: raw.claimedFruits && typeof raw.claimedFruits === "object" ? raw.claimedFruits : {},
+      lastSignDate: raw.lastSignDate || "",
+      signDays: typeof raw.signDays === "number" ? raw.signDays : 0,
+    };
+  }
+  // Default start on Level 1 (tutorial) with Level 1 & 2 both unlocked
+  return {
+    level: 0,
+    unlocked: 2,
+    coins: 200,
+    stars: {},
+    fruitStats: {},
+    claimedFruits: {},
+    lastSignDate: "",
+    signDays: 0,
+  };
+}
+
+function writeSave() {
+  Platform.setStorage(SAVE_KEY, {
+    level: save.level,
+    unlocked: save.unlocked,
+    coins: state.coins,
+    stars: save.stars,
+    fruitStats: save.fruitStats,
+    claimedFruits: save.claimedFruits,
+    lastSignDate: save.lastSignDate,
+    signDays: save.signDays,
+  });
+}
+
+const save = loadSave();
+
+// Distinct juice splash & pulp colors for each of the 14 fruits
+const FRUIT_JUICE_COLORS = [
+  { main: "#ff3338", light: "#ff9aa2", pulp: "#ffd84d" }, // 0: 草莓
+  { main: "#ff8578", light: "#ffd4cc", pulp: "#fff2ee" }, // 1: 桃子
+  { main: "#5472e8", light: "#a8cdfc", pulp: "#d99b26" }, // 2: 蓝莓
+  { main: "#b8256b", light: "#f58cc2", pulp: "#fff6fa" }, // 3: 山竹
+  { main: "#ff8c14", light: "#ffe047", pulp: "#fff3b0" }, // 4: 橘子
+  { main: "#f05a14", light: "#ffd438", pulp: "#ffab52" }, // 5: 柿子
+  { main: "#ff3b4a", light: "#58d62b", pulp: "#2b1618" }, // 6: 西瓜 (red flesh + green rind!)
+  { main: "#c8e028", light: "#f9ff85", pulp: "#ffffff" }, // 7: 梨
+  { main: "#ffd21c", light: "#fff78c", pulp: "#fffdf0" }, // 8: 香蕉
+  { main: "#f22c8a", light: "#a8ef3d", pulp: "#ffffff" }, // 9: 火龙果
+  { main: "#72d630", light: "#dcfab4", pulp: "#ff9e3d" }, // 10: 哈密瓜
+  { main: "#ff4754", light: "#ffb8bf", pulp: "#e2f7a6" }, // 11: 莲雾
+  { main: "#d91c2b", light: "#ff949e", pulp: "#ffd23b" }, // 12: 石榴
+  { main: "#8cd926", light: "#d6fa82", pulp: "#4a3210" }, // 13: 猕猴桃
+];
+
+const Audio = {
+  ctx: null,
+  muted: false,
+  bgmMuted: false,
+  bgm: null,
+  files: {},
+  loadFiles() {
+    ["pick", "locked", "clear", "combo", "combo1", "combo2", "combo3", "combo4", "combo5", "win", "fail", "tool", "ice_break"].forEach((name) => {
+      if (Platform.api && typeof Platform.api.createInnerAudioContext === "function") {
+        try {
+          const ia = Platform.api.createInnerAudioContext();
+          ia.src = "assets/audio/" + name + ".wav";
+          this.files[name] = { kind: "inner", instance: ia };
+          return;
+        } catch (_) {}
+      }
+      if (typeof window !== "undefined" && typeof window.Audio === "function") {
+        try {
+          const a = new window.Audio("assets/audio/" + name + ".wav");
+          a.preload = "auto";
+          a.addEventListener("canplaythrough", () => { a.dataset.ready = "1"; });
+          this.files[name] = { kind: "html", instance: a };
+        } catch (_) {}
+      }
+    });
+
+    // Initialize looping background music (bgm.wav)
+    if (Platform.api && typeof Platform.api.createInnerAudioContext === "function") {
+      try {
+        const b = Platform.api.createInnerAudioContext();
+        b.src = "assets/audio/bgm.wav";
+        b.loop = true;
+        b.volume = 0.36;
+        this.bgm = { kind: "inner", instance: b };
+      } catch (_) {}
+    } else if (typeof window !== "undefined" && typeof window.Audio === "function") {
+      try {
+        const b = new window.Audio("assets/audio/bgm.wav");
+        b.loop = true;
+        b.volume = 0.36;
+        b.preload = "auto";
+        this.bgm = { kind: "html", instance: b };
+      } catch (_) {}
+    }
+
+    // Auto-pause/resume BGM on WeChat/Douyin Mini Game show/hide
+    if (Platform.api) {
+      if (typeof Platform.api.onHide === "function") {
+        Platform.api.onHide(() => this.pauseBgm());
+      }
+      if (typeof Platform.api.onShow === "function") {
+        Platform.api.onShow(() => this.startBgm());
+      }
+    }
+  },
+  startBgm() {
+    if (this.muted || this.bgmMuted || !this.bgm) return;
+    try {
+      const p = this.bgm.instance.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch (_) {}
+  },
+  pauseBgm() {
+    if (!this.bgm) return;
+    try { this.bgm.instance.pause(); } catch (_) {}
+  },
+  ensure() {
+    if (this.muted || typeof window === "undefined") return null;
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!this.ctx) this.ctx = new Ctx();
+    if (this.ctx.state === "suspended") this.ctx.resume();
+    return this.ctx;
+  },
+  tone(freq, dur, type = "sine", gain = 0.08, delay = 0) {
+    const ac = this.ensure();
+    if (!ac) return;
+    const t0 = ac.currentTime + delay;
+    const osc = ac.createOscillator();
+    const g = ac.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    g.gain.setValueAtTime(gain, t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(g).connect(ac.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur);
+  },
+  play(name) {
+    if (this.muted) return;
+    const entry = this.files[name];
+    if (entry && entry.kind === "inner") {
+      try {
+        entry.instance.stop();
+        entry.instance.seek(0);
+        entry.instance.play();
+        return;
+      } catch (_) {}
+    }
+    if (entry && entry.kind === "html" && entry.instance.dataset.ready === "1") {
+      try {
+        entry.instance.currentTime = 0;
+        entry.instance.play();
+        return;
+      } catch (_) {}
+    }
+    // Web Audio fallback
+    if (name === "pick") {
+      this.tone(540, 0.07, "sine", 0.08);
+      this.tone(760, 0.08, "triangle", 0.06, 0.04);
+    } else if (name === "locked") {
+      this.tone(190, 0.06, "sawtooth", 0.06);
+      this.tone(145, 0.08, "square", 0.05, 0.05);
+    } else if (name === "clear") {
+      [523, 659, 784, 1046].forEach((f, i) => this.tone(f, 0.14, "triangle", 0.09, i * 0.045));
+    } else if (name === "combo") {
+      [659, 784, 988, 1318].forEach((f, i) => this.tone(f, 0.14, "triangle", 0.1, i * 0.04));
+    } else if (name === "tool") {
+      [440, 587, 740].forEach((f, i) => this.tone(f, 0.1, "sine", 0.07, i * 0.045));
+    } else if (name === "win") {
+      [523, 659, 784, 1046, 1318].forEach((f, i) => this.tone(f, 0.18, "triangle", 0.1, i * 0.07));
+    } else if (name === "fail") {
+      [392, 349, 311, 261].forEach((f, i) => this.tone(f, 0.2, "sawtooth", 0.06, i * 0.09));
+    }
+  },
+};
+Audio.loadFiles();
+
+const Rewards = {
+  adUnitId: "", // Fill in WeChat/Douyin adUnitId after traffic monetization is enabled
+  grant(reason, onGranted, onCancel) {
+    // If WeChat/Douyin rewarded video ad unit is configured, invoke native video ad
+    if (Platform.api && this.adUnitId && typeof Platform.api.createRewardedVideoAd === "function") {
+      try {
+        if (!Platform.rewardedAd) {
+          Platform.rewardedAd = Platform.api.createRewardedVideoAd({ adUnitId: this.adUnitId });
+        }
+        const ad = Platform.rewardedAd;
+        const closeHandler = (res) => {
+          if (ad.offClose) ad.offClose(closeHandler);
+          if (!res || res.isEnded) onGranted();
+          else if (onCancel) onCancel();
+        };
+        ad.onClose(closeHandler);
+        ad.show().catch(() => {
+          ad.load().then(() => ad.show()).catch(() => this.showFallbackModal(reason, onGranted, onCancel));
+        });
+        return;
+      } catch (_) {}
+    }
+    this.showFallbackModal(reason, onGranted, onCancel);
+  },
+  showFallbackModal(reason, onGranted, onCancel) {
+    showOverlay("免费获取道具", `当前免费次数已用完，分享或确认即可免费执行「${reason}」一次。`, [
+      {
+        label: "取消",
+        style: "secondary",
+        action: () => {
+          hideOverlay();
+          state.running = true;
+          if (onCancel) onCancel();
+        },
+      },
+      {
+        label: "免费获取",
+        action: () => {
+          if (Platform.api && typeof Platform.api.shareAppMessage === "function") {
+            try {
+              Platform.api.shareAppMessage({ title: "这关174个水果太上头了，帮我看看怎么过！" });
+            } catch (_) {}
+          }
+          hideOverlay();
+          state.running = true;
+          onGranted();
+        },
+      },
+    ]);
+  },
+};
+
+// Decorative background snowflakes matching reference-level2.jpg
+const SNOWFLAKES = [
+  { x: 64, y: 885, r: 28, rot: 0.2 },
+  { x: 145, y: 1125, r: 34, rot: 0.5 },
+  { x: 585, y: 905, r: 30, rot: -0.2 },
+  { x: 655, y: 1185, r: 32, rot: 0.35 },
+  { x: 245, y: 1015, r: 22, rot: 0.1 },
+  { x: 470, y: 1040, r: 24, rot: -0.4 },
+];
+const state = {
+  level: save.level,
+  coins: save.coins,
+  total: 0,
+  cleared: 0,
+  combo: 0,
+  lastClearAt: 0,
+  startedAt: 0,
+  revived: false,
+  tools: { remove: 1, shake: 1, shuffle: 1 },
+  tiles: [],
+  slot: [],
+  falling: [],
+  sparks: [],
+  stains: [],
+  texts: [],
+  blockArcs: [],
+  boardShake: 0,
+  comboFlash: 0,
+  running: false,
+  modal: null,
+  homeMenu: null,
+  bookPage: 0,
+};
+
+function mulberry32(seed) {
+  return function () {
+    let t = (seed += 0x6d2b79f5);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function getSlopeY(x) {
+  // Left slope: (0, 772) -> (304, 962)
+  // Right slope: (720, 772) -> (416, 962)
+  if (x < 304) return 772 + (x / 304) * 190;
+  if (x > 416) return 772 + ((720 - x) / 304) * 190;
+  return 962;
+}
+
+function buildPileLayout(levelIndex) {
+  const cfg = LEVELS[levelIndex];
+  // Hand-crafted Level 1 (index 0): 12 fruits (3 kinds x 4), arranged in 2 neat rows
+  // Bottom row (6 unblocked fruits) has immediate matching pairs, Top row (6 obstructed fruits) sits above them!
+  if (levelIndex === 0) {
+    const tutorialRows = [
+      // Bottom row (row 0 — unblocked, ready to pick)
+      { col: 0, row: 0, x: 112, y: 660, kind: 0 }, // Strawberry
+      { col: 1, row: 0, x: 210, y: 695, kind: 0 }, // Strawberry (pair right next to it!)
+      { col: 2, row: 0, x: 310, y: 722, kind: 4 }, // Orange
+      { col: 3, row: 0, x: 410, y: 722, kind: 2 }, // Blueberry
+      { col: 4, row: 0, x: 510, y: 695, kind: 4 }, // Orange
+      { col: 5, row: 0, x: 608, y: 660, kind: 2 }, // Blueberry
+      // Upper row (row 1 — initially blocked by bottom row, slides down when bottom clears!)
+      { col: 0, row: 1, x: 112, y: 548, kind: 1 }, // Peach
+      { col: 1, row: 1, x: 210, y: 582, kind: 1 }, // Peach
+      { col: 2, row: 1, x: 310, y: 610, kind: 0 }, // Strawberry
+      { col: 3, row: 1, x: 410, y: 610, kind: 0 }, // Strawberry
+      { col: 4, row: 1, x: 510, y: 582, kind: 2 }, // Blueberry
+      { col: 5, row: 1, x: 608, y: 548, kind: 2 }, // Blueberry
+    ];
+    return tutorialRows.map((item, idx) => ({
+      id: idx,
+      kind: item.kind,
+      col: item.col,
+      row: item.row,
+      x: item.x,
+      y: item.y - 60,
+      targetX: item.x,
+      targetY: item.y,
+      vx: 0,
+      vy: 0,
+      r: 42,
+      removed: false,
+      falling: false,
+      shake: 0,
+      bumpX: 0,
+      bumpY: 0,
+      bumpT: 0,
+      scale: 1,
+    }));
+  }
+  const rand = mulberry32((levelIndex + 1) * 98765 + 13579);
+
+  // Build pairs of fruit kinds in 2-row local bands so every fruit's partner
+  // is guaranteed to be nearby (within 1-2 layers), making 4-crate stack play
+  // strategic, fair, and always solvable!
+  const cols = cfg.cols || 7;
+  const bandPairs = cols; // 1 band = 2 rows = cols * 2 fruits = cols pairs
+  const totalPairs = Math.floor(cfg.total / CLEAR_COUNT);
+  const bag = [];
+  let pairIdx = 0;
+  while (pairIdx < totalPairs) {
+    const chunkCount = Math.min(bandPairs, totalPairs - pairIdx);
+    const chunk = [];
+    for (let p = 0; p < chunkCount; p++) {
+      const kind = (pairIdx + p + Math.floor(rand() * 3)) % cfg.kinds;
+      chunk.push(kind, kind);
+    }
+    // Shuffle within this 2-row band
+    for (let i = chunk.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [chunk[i], chunk[j]] = [chunk[j], chunk[i]];
+    }
+    bag.push(...chunk);
+    pairIdx += chunkCount;
+  }
+
+  // Generate an organic 2D physics-packed fruit pile above the V-funnel slope
+  // matching reference-level2.jpg: fruits sit in a natural staggered honeycomb/pile
+  // where upper fruits rest in the valleys between lower fruits, and reserve fruits
+  // wait above the top border (y < 150) ready to slide down as space opens!
+  // Reuse cols from above
+  const radius = 40;
+  const minDist = radius * 1.92; // 76.8px physical contact distance
+  const colMinX = 64;
+  const colMaxX = W - 64;
+  const colStep = (colMaxX - colMinX) / (cols - 1);
+
+  const placed = [];
+  const tiles = [];
+
+  for (let idx = 0; idx < bag.length; idx++) {
+    const row = Math.floor(idx / cols);
+    const c = idx % cols;
+    // Stagger odd rows by half a column for organic honeycomb packing like reference-level2.jpg
+    const stagger = (row % 2 === 1 ? 0.42 : -0.18) * colStep;
+    const jitterX = (rand() - 0.5) * 26;
+    const x = Math.max(56, Math.min(W - 56, Math.round(colMinX + c * colStep + stagger + jitterX)));
+
+    // Initial pile has intentional breathing gaps (~18-32px between layers) so when you tap an
+    // upper obstructed fruit, it genuinely drops down through the gap and lodges directly on top
+    // of the blocking fruit below it without bouncing back to its old position!
+    const slopeFloorY = Math.min(736, getSlopeY(x) - 66 - (Math.abs(x - W / 2) < 90 ? 28 : 0));
+    let restY = slopeFloorY;
+
+    for (const p of placed) {
+      const dx = Math.abs(x - p.x);
+      if (dx < minDist) {
+        const dy = Math.sqrt(minDist * minDist - dx * dx);
+        const candidateY = p.targetY - dy - (14 + (idx % 3) * 5);
+        if (candidateY < restY) {
+          restY = candidateY;
+        }
+      }
+    }
+    const targetY = Math.round(restY - (rand() * 5));
+    // Starting from Level 2 (index 1 has 8 frozen fruits, Level 3+ scales up),
+    // upper-row fruits can be encased in a 3D crystal ice block!
+    // Tap a frozen fruit (or use Shake) to shatter its ice shell first!
+    const canFreeze = levelIndex >= 1 && row >= 1 && row <= 5;
+    const freezeModulo = levelIndex === 1 ? 11 : Math.max(4, 9 - Math.floor(levelIndex / 3));
+    const isFrozen = canFreeze && (idx % freezeModulo === 3);
+
+    const t = {
+      id: idx,
+      kind: bag[idx],
+      col: c,
+      row,
+      x,
+      y: targetY - 80 - Math.min(row, 8) * 10,
+      targetX: x,
+      targetY,
+      vx: 0,
+      vy: 0,
+      r: radius,
+      frozen: isFrozen ? 1 : 0,
+      removed: false,
+      falling: false,
+      shake: 0,
+      bumpX: 0,
+      bumpY: 0,
+      bumpT: 0,
+      scale: 1,
+    };
+    placed.push(t);
+    tiles.push(t);
+  }
+  return tiles;
+}
+
+function aliveTiles() {
+  return state.tiles.filter((t) => !t.removed && !t.falling);
+}
+
+function visibleAliveTiles() {
+  // Only tiles within the visible playfield below the top header (y >= 140)
+  return state.tiles.filter((t) => !t.removed && !t.falling && t.y >= 140);
+}
+
+/**
+ * Checks if `tile` has any other fruit below it blocking its downward path to the funnel.
+ * Returns all blocking tiles below it sorted by vertical proximity, or empty array if clear!
+ */
+function findBlockingTiles(tile) {
+  const blockers = [];
+  for (const other of state.tiles) {
+    if (other.id === tile.id || other.removed || other.falling) continue;
+    const dy = other.y - tile.y;
+    const dx = Math.abs(other.x - tile.x);
+    // Another fruit blocks `tile` if it sits below (dy > 16) and within the downward fall corridor
+    if (dy > 16 && dx < tile.r * 1.48) {
+      blockers.push({ tile: other, dy, dist: Math.hypot(dx, dy) });
+    }
+  }
+  blockers.sort((a, b) => a.dy - b.dy);
+  return blockers.map((b) => b.tile);
+}
+
+function findBlockingTile(tile) {
+  const list = findBlockingTiles(tile);
+  return list.length ? list[0] : null;
+}
+
+function blocked(tile) {
+  return findBlockingTile(tile) !== null;
+}
+
+function settleColumns(onlyPullReserve = true) {
+  // When a bottom fruit enters the funnel, pull down reserve tiles above (y < 160) so the screen stays full,
+  // or settle any fruit whose direct support was just removed.
+  const active = aliveTiles().sort((a, b) => b.targetY - a.targetY);
+  const settled = [];
+  const minDist = 40 * 1.92;
+
+  for (const tile of active) {
+    const x = tile.targetX;
+    const slopeFloorY = Math.min(736, getSlopeY(x) - 66 - (Math.abs(x - W / 2) < 90 ? 28 : 0));
+    let restY = slopeFloorY;
+
+    for (const p of settled) {
+      const dx = Math.abs(x - p.targetX);
+      if (dx < minDist) {
+        const dy = Math.sqrt(minDist * minDist - dx * dx);
+        const spacing = onlyPullReserve && tile.targetY > 160 ? dy + 14 : dy;
+        const candidateY = p.targetY - spacing;
+        if (candidateY < restY) {
+          restY = candidateY;
+        }
+      }
+    }
+    const desiredY = Math.round(restY);
+    if (desiredY > tile.targetY + 4) {
+      tile.targetY = desiredY;
+    }
+    settled.push(tile);
+  }
+}
+
+/**
+ * Simulates dropping `tile` downward under gravity along the V-funnel slopes until it hits
+ * another fruit below it. Returns `{ x, y, blocker, droppedDist }`.
+ * Importantly, `tile.targetX` and `tile.targetY` are permanently updated to this new lower
+ * resting spot—it NEVER snaps back to its old position!
+ */
+function dropTileUntilBlocked(tile) {
+  const others = state.tiles.filter((o) => o.id !== tile.id && !o.removed && !o.falling);
+  const minDist = tile.r * 1.88; // physical contact distance (75.2px)
+  let curX = tile.targetX;
+  let curY = tile.targetY;
+  let hitBlocker = null;
+
+  // Step downward in 2px increments, also allowing slight lateral slide into the valley between blockers
+  for (let step = 0; step < 300; step++) {
+    let nextY = curY + 2;
+    let nextX = curX;
+
+    // Check if next position collides with any fruit below
+    let colliding = null;
+    for (const o of others) {
+      if (o.targetY <= curY + 6) continue;
+      const dx = nextX - o.targetX;
+      const dy = nextY - o.targetY;
+      const d = Math.hypot(dx, dy);
+      if (d < minDist) {
+        colliding = o;
+        break;
+      }
+    }
+
+    if (!colliding) {
+      // Can fall straight down!
+      const slopeLimit = getSlopeY(nextX) - 48;
+      if (nextY <= slopeLimit) {
+        curY = nextY;
+        continue;
+      }
+      // On the V-slope: try sliding inward toward the funnel throat (x = 360)
+      const slideDir = nextX < W / 2 ? 1 : -1;
+      nextX = curX + slideDir * 2.2;
+      nextY = curY + 1.3;
+      let slideBlocked = null;
+      for (const o of others) {
+        if (o.targetY <= curY - 4) continue;
+        if (Math.hypot(nextX - o.targetX, nextY - o.targetY) < minDist) {
+          slideBlocked = o;
+          break;
+        }
+      }
+      if (!slideBlocked && Math.abs(nextX - W / 2) > 12) {
+        curX = nextX;
+        curY = nextY;
+        continue;
+      }
+      hitBlocker = slideBlocked;
+      break;
+    } else {
+      // Hit a fruit directly below: try rolling slightly left or right down its shoulder if space exists
+      const dir = curX >= colliding.targetX ? 1 : -1;
+      const rollX = Math.max(56, Math.min(W - 56, curX + dir * 2.4));
+      const rollY = curY + 1.2;
+      let rollBlocked = false;
+      for (const o of others) {
+        if (o.targetY <= curY - 4) continue;
+        if (Math.hypot(rollX - o.targetX, rollY - o.targetY) < minDist) {
+          rollBlocked = true;
+          break;
+        }
+      }
+      if (!rollBlocked && rollY <= getSlopeY(rollX) - 48) {
+        curX = rollX;
+        curY = rollY;
+        continue;
+      }
+      hitBlocker = colliding;
+      break;
+    }
+  }
+
+  const droppedDist = Math.hypot(curX - tile.targetX, curY - tile.targetY);
+  return {
+    x: Math.round(curX),
+    y: Math.round(curY),
+    blocker: hitBlocker || findBlockingTile(tile),
+    droppedDist,
+  };
+}
+
+function startLevel(index) {
+  state.level = Math.max(0, Math.min(LEVELS.length - 1, index));
+  save.level = state.level;
+  const cfg = LEVELS[state.level];
+  state.total = cfg.total;
+  state.cleared = 0;
+  state.combo = 0;
+  state.lastClearAt = 0;
+  state.startedAt = nowMs();
+  state.revived = false;
+  state.tools = { remove: 1, shake: 1, shuffle: 1 };
+  state.tiles = buildPileLayout(state.level);
+  state.slot = [];
+  state.falling = [];
+  state.sparks = [];
+  state.texts = [];
+  state.blockArcs = [];
+  state.boardShake = 0;
+  state.running = true;
+  writeSave();
+  hideOverlay();
+}
+
+function slotAnchor(index) {
+  // 4-slot vertical wooden crate chute (x = 360)
+  // Slot 0..3 align 1:1 with the 4 wooden crates stacked above the woven basket!
+  return {
+    x: W / 2,
+    y: 1162 - index * 50,
+  };
+}
+
+function shatterIceShell(tile) {
+  tile.frozen = 0;
+  tile.shake = 18;
+  tile.scale = 1.2;
+  Audio.play("ice_break");
+  Platform.vibrate("medium");
+  // Spawn icy crystal shards
+  for (let i = 0; i < 18; i++) {
+    const a = (Math.PI * 2 * i) / 18 + (Math.random() - 0.5) * 0.25;
+    const speed = 3.5 + Math.random() * 5.5;
+    state.sparks.push({
+      x: tile.x,
+      y: tile.y,
+      vx: Math.cos(a) * speed,
+      vy: Math.sin(a) * speed - 2.5,
+      r: 4 + Math.random() * 4.5,
+      color: i % 2 === 0 ? "#d6f8ff" : "#7ce0ff",
+      isWedge: true,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 0.3,
+      life: 24 + Math.floor(Math.random() * 10),
+    });
+  }
+  state.texts.push({
+    x: tile.x,
+    y: Math.max(155, tile.y - 40),
+    text: "破冰解封!",
+    color: "#e6fcff",
+    stroke: "#165284",
+    life: 32,
+  });
+}
+
+function pickTile(tile) {
+  if (!state.running) return;
+  if (state.slot.length + state.falling.length >= SLOT_LIMIT) {
+    Audio.play("locked");
+    return;
+  }
+
+  // If the fruit is encased in a 3D crystal ice block, tapping it shatters the ice shell!
+  if (tile.frozen > 0) {
+    shatterIceShell(tile);
+    return;
+  }
+  const blockers = findBlockingTiles(tile);
+  if (blockers.length) {
+    Audio.play("locked");
+    Platform.vibrate("medium");
+    const startX = tile.x;
+    const startY = tile.y;
+    const dropResult = dropTileUntilBlocked(tile);
+    const blocker = dropResult.blocker || blockers[0];
+
+    // Permanently move tile's target position to where it physically lands against the blocker!
+    // It will fall there with real gravity (t.vy) and STAY there—never bouncing back to its old spot!
+    tile.targetX = dropResult.x;
+    tile.targetY = dropResult.y;
+    tile.vy = Math.max(tile.vy || 0, 5.5); // immediate downward drop impulse
+    tile.shake = 14;
+
+    // If it was already tightly wedged against the blocker (droppedDist < 4), give a downward press impulse
+    // that visibly jostles the blocking fruits below without flying back up
+    if (dropResult.droppedDist < 4 && blocker) {
+      const dx = blocker.x - tile.x;
+      const dy = blocker.y - tile.y;
+      const dist = Math.max(1, Math.hypot(dx, dy));
+      tile.bumpX = (dx / dist) * 10;
+      tile.bumpY = (dy / dist) * 10;
+      tile.bumpT = 10;
+    } else {
+      // Because this fruit dropped lower, any fruits above its old spot can also settle downward!
+      settleColumns(true);
+    }
+
+    // Shake & compress the blocking fruits underneath upon impact
+    blockers.slice(0, 3).forEach((b, idx) => {
+      b.shake = Math.max(b.shake, 16 - idx * 4);
+      b.scale = 0.92 + idx * 0.02; // slight compression on impact
+    });
+
+    if (blocker) {
+      state.blockArcs.push({
+        x1: startX,
+        y1: startY,
+        x2: blocker.x,
+        y2: blocker.y,
+        cx: ( tile.targetX + blocker.x ) / 2,
+        cy: ( tile.targetY + blocker.y ) / 2,
+        life: 28,
+        maxLife: 28,
+      });
+    }
+    state.texts.push({
+      x: tile.targetX,
+      y: Math.max(155, tile.targetY - 42),
+      text: dropResult.droppedDist >= 6 ? "滑落卡住!" : "被下方挡住!",
+      color: "#fff5f5",
+      stroke: "#a8130d",
+      life: 32,
+    });
+    return;
+  }
+
+  // Unblocked! Launch fruit down the ice slope and into the vertical chute
+  tile.falling = true;
+  Audio.play("pick");
+  Platform.vibrate("light");
+  const destIdx = state.slot.length + state.falling.length;
+  const dest = slotAnchor(destIdx);
+  const slopeContactY = Math.min(930, getSlopeY(tile.x) - 18);
+
+  state.falling.push({
+    tile,
+    kind: tile.kind,
+    x: tile.x,
+    y: tile.y,
+    startX: tile.x,
+    startY: tile.y,
+    midX: tile.x < W / 2 ? Math.max(250, tile.x * 0.75 + 90) : Math.min(470, tile.x * 0.75 + 90),
+    midY: slopeContactY,
+    tx: dest.x,
+    ty: dest.y,
+    t: 0,
+    rot: 0,
+    vrot: ( tile.x < W / 2 ? 1 : -1 ) * 0.14,
+  });
+
+  // Immediately settle column above so upper fruits slide down smoothly
+  settleColumns();
+}
+
+function updateFalling() {
+  if (!state.falling.length) return;
+  let entered = false;
+  for (let i = state.falling.length - 1; i >= 0; i--) {
+    const f = state.falling[i];
+    f.t += 0.085;
+    f.rot += f.vrot;
+
+    // Retarget to current slot position
+    const targetIdx = Math.min(SLOT_LIMIT - 1, state.slot.length + (state.falling.length - 1 - i));
+    const dest = slotAnchor(targetIdx);
+    f.tx = dest.x;
+    f.ty = dest.y;
+
+    if (f.t < 0.55) {
+      // Phase 1: Drop onto funnel slope and roll toward center throat (360, 960)
+      const p = f.t / 0.55;
+      const ease = p * p;
+      f.x = f.startX + (W / 2 - f.startX) * ease;
+      f.y = f.startY + (955 - f.startY) * ease;
+    } else {
+      // Phase 2: Plunge straight down the vertical chute into slot
+      const p = Math.min(1, (f.t - 0.55) / 0.45);
+      const ease = 1 - Math.pow(1 - p, 2);
+      f.x = W / 2;
+      f.y = 955 + (f.ty - 955) * ease;
+    }
+
+    if (f.t >= 1) {
+      f.tile.removed = true;
+      f.tile.falling = false;
+      state.falling.splice(i, 1);
+
+      // Strictly stack on top of the vertical chute (no magic queue-jumping)
+      state.slot.push(f.kind);
+      entered = true;
+    }
+  }
+  if (entered) resolveSlot();
+}
+
+function resolveSlot() {
+  // Check for any two adjacent identical fruits in the vertical stack (top-down priority)
+  let matchIdx = -1;
+  for (let i = state.slot.length - 2; i >= 0; i--) {
+    if (state.slot[i] === state.slot[i + 1]) {
+      matchIdx = i;
+      break;
+    }
+  }
+
+  if (matchIdx !== -1) {
+    const clearedKind = state.slot[matchIdx];
+    const p1 = slotAnchor(matchIdx);
+    const p2 = slotAnchor(matchIdx + 1);
+    state.slot.splice(matchIdx, 2);
+
+    state.cleared += CLEAR_COUNT;
+    // Record cleared fruit in fruit collection stats
+    save.fruitStats[clearedKind] = (save.fruitStats[clearedKind] || 0) + CLEAR_COUNT;
+
+    const now = nowMs();
+    state.combo = now - state.lastClearAt <= COMBO_WINDOW ? state.combo + 1 : 1;
+    state.lastClearAt = now;
+
+    const reward = 3 * state.combo;
+    state.coins += reward;
+    save.coins = state.coins;
+    writeSave();
+
+    const burstX = W / 2;
+    const burstY = (p1.y + p2.y) / 2;
+    spawnSparks(burstX, burstY, clearedKind);
+    state.boardShake = Math.min(18, 6 + state.combo * 2);
+    if (state.combo >= 2) {
+      state.comboFlash = 28;
+      Platform.vibrate("medium");
+    }
+
+    const fruitName = FRUITS[clearedKind % FRUITS.length].name;
+    state.texts.push({
+      x: W / 2,
+      y: burstY - 36,
+      text: state.combo > 1 ? `连消 x${state.combo}  ${fruitName}+${reward}` : `${fruitName}消除! +${reward}`,
+      color: state.combo > 2 ? "#ffe838" : "#fffef0",
+      stroke: "#4a5d13",
+      life: 46,
+    });
+
+    if (state.combo > 1) {
+      const stepIdx = Math.min(5, state.combo);
+      Audio.play("combo" + stepIdx);
+    } else {
+      Audio.play("clear");
+    }
+
+    // Check if splicing exposed another adjacent pair in the stack (Chain Reaction!)
+    for (let i = state.slot.length - 2; i >= 0; i--) {
+      if (state.slot[i] === state.slot[i + 1]) {
+        setTimeout(() => resolveSlot(), 180);
+        return;
+      }
+    }
+
+    if (state.cleared >= state.total) {
+      state.running = false;
+      const elapsedSec = (now - state.startedAt) / 1000;
+      const par = LEVELS[state.level].parSec;
+      const stars = elapsedSec <= par ? 3 : elapsedSec <= par * 1.45 ? 2 : 1;
+      const bonus = stars * 20;
+      state.coins += bonus;
+      save.coins = state.coins;
+      const clearedLevel = state.level;
+      const nextLevel = (clearedLevel + 1) % LEVELS.length;
+      save.stars[clearedLevel] = Math.max(stars, save.stars[clearedLevel] || 0);
+      save.unlocked = Math.max(save.unlocked, Math.min(LEVELS.length, clearedLevel + 2));
+      save.level = nextLevel;
+      writeSave();
+      Audio.play("win");
+      Platform.vibrate("heavy");
+      const starText = "★".repeat(stars) + "☆".repeat(3 - stars);
+      const beatPct = Math.min(99, Math.max(72, Math.round(99 - (elapsedSec / par) * 8)));
+      setTimeout(() => {
+        showOverlay(
+          `第${clearedLevel + 1}关过关  ${starText}`,
+          `用时 ${elapsedSec.toFixed(1)} 秒 · 击败全国 ${beatPct}% 玩家！\n过关奖励 +${bonus} 金币（当前金币：${state.coins}）`,
+          [
+            { label: "炫耀战绩", style: "secondary", action: () => shareVictory(clearedLevel + 1, elapsedSec, beatPct, nextLevel) },
+            { label: "水果图鉴", style: "secondary", action: openFruitBook },
+            { label: "返回主页", action: openHomeScreen },
+            { label: "下一关", action: () => startLevel(nextLevel) },
+          ]
+        );
+      }, 260);
+    }
+    return;
+  }
+
+  if (state.slot.length >= SLOT_LIMIT && state.falling.length === 0) {
+    state.running = false;
+    Audio.play("fail");
+    const actions = [
+      { label: "选关", action: openMap },
+      { label: "重玩本关", action: () => startLevel(state.level) },
+    ];
+    if (!state.revived) {
+      actions.push({
+        label: "复活移出",
+        action: () => Rewards.grant("复活并移出顶部 2 个水果", revive),
+      });
+    }
+    setTimeout(() => {
+      showOverlay("木箱槽已满", "4 个木箱已装满且相邻水果未配对消除。", actions);
+    }, 200);
+  }
+}
+
+function revive() {
+  state.revived = true;
+  state.running = true;
+  returnSlotFruitsToBoard(2);
+  Audio.play("tool");
+}
+
+function returnSlotFruitsToBoard(count) {
+  const num = Math.min(count, state.slot.length);
+  const taken = state.slot.splice(state.slot.length - num, num);
+  const cols = LEVELS[state.level].cols || 7;
+  const colMinX = 72;
+  const colMaxX = W - 72;
+  const colStep = (colMaxX - colMinX) / (cols - 1);
+
+  taken.forEach((kind, i) => {
+    const c = (i * 2 + 1) % cols;
+    const x = colMinX + c * colStep;
+    const y = 700 - i * 32;
+    state.tiles.push({
+      id: state.tiles.length + i + 1000,
+      kind,
+      col: c,
+      row: 0,
+      x,
+      y,
+      targetX: x,
+      targetY: y,
+      vx: 0,
+      vy: 0,
+      r: 42,
+      removed: false,
+      falling: false,
+      shake: 10,
+      bumpX: 0,
+      bumpY: 0,
+      scale: 1.15,
+    });
+  });
+}
+
+function spendOrGrant(toolKey, label, effect) {
+  if (!state.running) return;
+  if (state.tools[toolKey] > 0) {
+    state.tools[toolKey]--;
+    effect();
+    return;
+  }
+  if (state.coins >= TOOL_COST) {
+    state.coins -= TOOL_COST;
+    save.coins = state.coins;
+    writeSave();
+    effect();
+    return;
+  }
+  Rewards.grant(label, effect);
+}
+
+// Left Bottom Tool: 消除 (Dynamite — blasts the top slot fruit + its matching pair, or 1 pair on board!)
+function useEliminate() {
+  const active = aliveTiles();
+  if (active.length === 0 && state.slot.length === 0) return;
+  spendOrGrant("remove", "炸弹消除一对水果", () => {
+    // Target the top fruit in the vertical chute first so it immediately frees up the stack!
+    const targetKind = state.slot.length > 0 ? state.slot[state.slot.length - 1] : active[0].kind;
+    let need = CLEAR_COUNT;
+
+    // Pop from top of slot first if it matches
+    for (let i = state.slot.length - 1; i >= 0 && need > 0; i--) {
+      if (state.slot[i] === targetKind) {
+        const p = slotAnchor(i);
+        spawnSparks(p.x, p.y, targetKind);
+        state.slot.splice(i, 1);
+        need--;
+      }
+    }
+
+    // Remove remaining needed from board (bottom-most first)
+    const matchingBoard = active
+      .filter((t) => t.kind === targetKind)
+      .sort((a, b) => b.y - a.y);
+
+    for (const t of matchingBoard) {
+      if (need <= 0) break;
+      t.removed = true;
+      spawnSparks(t.x, t.y, t.kind);
+      need--;
+    }
+
+    state.cleared += CLEAR_COUNT - need;
+    settleColumns(true);
+    state.texts.push({
+      x: W / 2,
+      y: 680,
+      text: "炸弹消一对!",
+      color: "#fffef0",
+      stroke: "#7a1c08",
+      life: 42,
+    });
+    Audio.play("clear");
+
+    // Check if removing a slot fruit caused two remaining slot fruits to touch & chain-clear, or won the level!
+    resolveSlot();
+  });
+}
+
+// Right Upper Tool: 震动 (Vibrating Phone — shakes the entire fruit pile, bounces & loosens fruits)
+function useShake() {
+  const list = aliveTiles();
+  if (list.length < 2) return;
+  spendOrGrant("shake", "震动打散水果", () => {
+    state.boardShake = 22;
+    Platform.vibrate("heavy");
+    const cols = LEVELS[state.level].cols || 7;
+    const colMinX = 72;
+    const colMaxX = W - 72;
+    const colStep = (colMaxX - colMinX) / (cols - 1);
+
+    let crackedCount = 0;
+    list.forEach((t) => {
+      if (t.frozen > 0) {
+        t.frozen = 0;
+        crackedCount++;
+      }
+      t.shake = 20;
+      t.vy = -8 - Math.random() * 6;
+      const newCol = Math.max(0, Math.min(cols - 1, t.col + (Math.random() < 0.5 ? -1 : 1)));
+      t.col = newCol;
+      t.targetX = colMinX + newCol * colStep + (Math.random() - 0.5) * 22;
+    });
+    settleColumns();
+    state.texts.push({
+      x: W / 2,
+      y: 520,
+      text: crackedCount > 0 ? `震动碎冰 x${crackedCount}!` : "震动松动!",
+      color: "#fffef0",
+      stroke: "#235c0b",
+      life: 38,
+    });
+    Audio.play("tool");
+  });
+}
+
+// Right Lower Tool: 整理 (Blue/Yellow Arrows — neatly reorganizes & shuffles remaining fruits by kind)
+function useShuffle() {
+  const list = aliveTiles();
+  if (list.length < 2) return;
+  spendOrGrant("shuffle", "整理重排水果", () => {
+    const kinds = list.map((t) => t.kind);
+    for (let i = kinds.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [kinds[i], kinds[j]] = [kinds[j], kinds[i]];
+    }
+    list.forEach((t, i) => {
+      t.kind = kinds[i];
+      t.scale = 1.24;
+      t.shake = 10;
+    });
+    state.texts.push({
+      x: W / 2,
+      y: 520,
+      text: "整理完毕!",
+      color: "#fffef0",
+      stroke: "#235c0b",
+      life: 38,
+    });
+    Audio.play("tool");
+  });
+}
+
+function spawnSparks(x, y, kind = 0) {
+  const theme = FRUIT_JUICE_COLORS[kind % FRUIT_JUICE_COLORS.length] || FRUIT_JUICE_COLORS[0];
+  const palette = [theme.main, theme.light, theme.pulp, "#ffffff"];
+
+  // Add a translucent juice splash ring on the ice
+  state.stains.push({
+    x,
+    y,
+    r: 18,
+    maxR: 62 + Math.random() * 18,
+    color: theme.main,
+    life: 26,
+    maxLife: 26,
+  });
+
+  // Spawn flying juice droplets + fruit pulp wedges
+  for (let i = 0; i < 28; i++) {
+    const a = (Math.PI * 2 * i) / 28 + (Math.random() - 0.5) * 0.25;
+    const speed = 3.5 + Math.random() * 7.5;
+    state.sparks.push({
+      x,
+      y,
+      vx: Math.cos(a) * speed,
+      vy: Math.sin(a) * speed - 3.0,
+      r: 4.5 + Math.random() * 6,
+      color: palette[i % palette.length],
+      isWedge: i % 4 === 0,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 0.25,
+      life: 30 + Math.floor(Math.random() * 14),
+    });
+  }
+}
+
+function shareVictory(levelNum, elapsedSec, beatPct, nextLevel) {
+  if (Platform.api && typeof Platform.api.shareAppMessage === "function") {
+    try {
+      Platform.api.shareAppMessage({
+        title: `我在《消消水果》${elapsedSec.toFixed(1)}秒通关第${levelNum}关，击败全国${beatPct}%玩家！`,
+      });
+    } catch (_) {}
+  }
+  state.coins += 30;
+  save.coins = state.coins;
+  writeSave();
+  Audio.play("tool");
+  showOverlay(
+    "分享成功 +30金币",
+    `战绩卡片已生成：「第${levelNum}关 · ${elapsedSec.toFixed(1)}秒 · 超越全国 ${beatPct}% 玩家」\n获得分享奖励 +30 金币！`,
+    [
+      { label: "继续下一关", action: () => startLevel(nextLevel) },
+    ]
+  );
+}
+
+function getTodayKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function openDailyCheckin() {
+  state.running = false;
+  state.homeMenu = null;
+  const today = getTodayKey();
+  const signedToday = save.lastSignDate === today;
+  const dayNum = (save.signDays % 7) + (signedToday ? 0 : 1);
+  const rewardCoins = 50 + dayNum * 20;
+
+  const actions = [];
+  if (!signedToday) {
+    actions.push({
+      label: `签到领 +${rewardCoins}币`,
+      action: () => {
+        save.lastSignDate = today;
+        save.signDays = (save.signDays || 0) + 1;
+        state.coins += rewardCoins;
+        save.coins = state.coins;
+        state.tools.remove++;
+        writeSave();
+        Audio.play("win");
+        Platform.vibrate("medium");
+        openDailyCheckin();
+      },
+    });
+  }
+  actions.push({
+    label: "返回主页",
+    style: "secondary",
+    action: openHomeScreen,
+  });
+  actions.push({
+    label: "进入游戏",
+    action: () => { hideOverlay(); state.running = true; },
+  });
+
+  showOverlay(
+    "每日签到有礼",
+    signedToday
+      ? `今日已签到（累计签到 ${save.signDays} 天）！\n已领取金币与免费【消除】炸弹道具，明天再来可领更多奖励。`
+      : `连续签到第 ${dayNum} 天奖励：+${rewardCoins} 金币 + 免费【消除】道具 x1！\n每日登录均可免费领取，助力通关第2关大挑战。`,
+    actions
+  );
+}
+
+function openFruitBook() {
+  state.running = false;
+  state.homeMenu = null;
+  const totalKinds = FRUITS.length;
+  let unlockedKinds = 0;
+  let claimableKind = -1;
+
+  const summaryParts = [];
+  for (let i = 0; i < totalKinds; i++) {
+    const count = save.fruitStats[i] || 0;
+    if (count > 0) unlockedKinds++;
+    if (count >= 6 && !save.claimedFruits[i] && claimableKind === -1) {
+      claimableKind = i;
+    }
+    summaryParts.push(`${FRUITS[i].name}:${count}`);
+  }
+
+  const line1 = summaryParts.slice(0, 5).join("  ");
+  const line2 = summaryParts.slice(5, 10).join("  ");
+  const line3 = summaryParts.slice(10, 14).join("  ");
+
+  const actions = [];
+  if (claimableKind !== -1) {
+    const fname = FRUITS[claimableKind].name;
+    actions.push({
+      label: `领${fname}图鉴+60币`,
+      action: () => {
+        save.claimedFruits[claimableKind] = true;
+        state.coins += 60;
+        save.coins = state.coins;
+        writeSave();
+        Audio.play("win");
+        openFruitBook();
+      },
+    });
+  }
+  actions.push({
+    label: "返回主页",
+    style: "secondary",
+    action: openHomeScreen,
+  });
+  actions.push({
+    label: "继续闯关",
+    action: () => { hideOverlay(); state.running = true; },
+  });
+
+  showOverlay(
+    `鲜果图鉴 (${unlockedKinds}/${totalKinds})`,
+    `每累计消除满 6 颗同款水果即可领取 60 金币图鉴大奖！\n${line1}\n${line2}\n${line3}`,
+    actions
+  );
+}
+
+function openHomeScreen() {
+  state.running = false;
+  hideOverlay();
+  state.homeMenu = { hitBoxes: [] };
+}
+
+function openSettings() {
+  state.running = false;
+  state.homeMenu = null;
+  const actions = [
+    {
+      label: Audio.muted ? "音效：已静音" : "音效：已开启",
+      action: () => {
+        Audio.muted = !Audio.muted;
+        if (Audio.muted) Audio.pauseBgm();
+        else Audio.startBgm();
+        openSettings();
+      },
+    },
+    {
+      label: Audio.bgmMuted ? "背景音乐：关" : "背景音乐：开",
+      action: () => {
+        Audio.bgmMuted = !Audio.bgmMuted;
+        if (Audio.bgmMuted) Audio.pauseBgm();
+        else Audio.startBgm();
+        openSettings();
+      },
+    },
+    { label: "返回主页", style: "secondary", action: openHomeScreen },
+    { label: "选关地图", action: openMap },
+    { label: "重玩本关", action: () => startLevel(state.level) },
+  ];
+  if (!Platform.sidebarClaimed) {
+    actions.push({
+      label: "入口有礼 +100币",
+      action: () => {
+        if (Platform.api && typeof Platform.api.navigateToScene === "function") {
+          try { Platform.api.navigateToScene({ scene: "sidebar" }); } catch (_) {}
+        }
+        Platform.sidebarClaimed = true;
+        state.coins += 100;
+        save.coins = state.coins;
+        writeSave();
+        Audio.play("win");
+        openSettings();
+      },
+    });
+  }
+  actions.push({
+    label: "继续游戏",
+    action: () => { state.running = true; hideOverlay(); },
+  });
+  showOverlay(
+    "游戏设置",
+    `当前金币：${state.coins}   |   已解锁：${save.unlocked}/${LEVELS.length} 关\n健康游戏忠告：抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。`,
+    actions
+  );
+}
+
+function openAgeNotice() {
+  state.running = false;
+  showOverlay(
+    "适龄提示（8+）",
+    "1. 本游戏是一款休闲益智消除类小游戏，适用于年满 8 周岁及以上的用户，建议未成年人在家长监护下使用游戏产品。\n2. 游戏画面卡通明亮，仅包含基础水果配对消除玩法，无基于真实货币的随机抽取机制。",
+    [
+      { label: "我知道了", action: () => { state.running = true; hideOverlay(); } },
+    ]
+  );
+}
+
+function openMap() {
+  state.running = false;
+  const actions = [];
+  const maxShow = Math.min(LEVELS.length, Math.max(save.unlocked + 2, 8));
+  for (let i = 0; i < maxShow; i++) {
+    const stars = save.stars[i] ? " " + "★".repeat(save.stars[i]) : "";
+    const locked = i + 1 > save.unlocked;
+    actions.push({
+      label: locked ? `[未解锁] 第${i + 1}关` : `第${i + 1}关${stars}`,
+      style: locked ? "locked" : i === state.level ? "active" : "primary",
+      action: () => {
+        if (!locked) startLevel(i);
+      },
+    });
+  }
+  actions.push({
+    label: "返回游戏",
+    style: "secondary",
+    action: () => { state.running = true; hideOverlay(); },
+  });
+  showOverlay("选择关卡", `已解锁 ${save.unlocked} / ${LEVELS.length} 关（第1关教学 · 第2关174果挑战）`, actions);
+}
+
+function showOverlay(title, text, actions) {
+  state.modal = {
+    title,
+    text,
+    actions: actions || [],
+    hitBoxes: [],
+  };
+}
+
+function hideOverlay() {
+  state.modal = null;
+}
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.roundRect(x, y, w, h, r);
+}
+
+function drawOutlinedText(text, x, y, font, fill, stroke, strokeWidth = 8, align = "center") {
+  ctx.save();
+  ctx.font = font;
+  ctx.textAlign = align;
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  // Soft drop shadow
+  ctx.fillStyle = "rgba(18, 42, 72, 0.28)";
+  ctx.fillText(text, x, y + 3);
+  ctx.lineWidth = strokeWidth;
+  ctx.strokeStyle = stroke;
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = fill;
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+function drawSnowflake(x, y, r, rot) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.strokeStyle = "rgba(145, 212, 255, 0.42)";
+  ctx.lineWidth = 4.5;
+  ctx.lineCap = "round";
+  for (let i = 0; i < 6; i++) {
+    ctx.save();
+    ctx.rotate((i * Math.PI) / 3);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -r);
+    ctx.moveTo(0, -r * 0.55);
+    ctx.lineTo(-r * 0.24, -r * 0.76);
+    ctx.moveTo(0, -r * 0.55);
+    ctx.lineTo(r * 0.24, -r * 0.76);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawScene() {
+  // 1. Upper Ice Field Background (matching reference-level2.jpg sky-ice gradient)
+  const sky = ctx.createLinearGradient(0, 0, 0, 980);
+  sky.addColorStop(0, "#7ec6f6");
+  sky.addColorStop(0.5, "#9fe6f9");
+  sky.addColorStop(1, "#8ddcf2");
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle diagonal ice sheen polygons on upper field
+  ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+  ctx.beginPath();
+  ctx.moveTo(0, 560);
+  ctx.lineTo(W, 340);
+  ctx.lineTo(W, 520);
+  ctx.lineTo(0, 740);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = "rgba(110, 198, 232, 0.22)";
+  ctx.beginPath();
+  ctx.moveTo(180, 760);
+  ctx.lineTo(W, 590);
+  ctx.lineTo(W, 820);
+  ctx.lineTo(180, 920);
+  ctx.closePath();
+  ctx.fill();
+
+  // 2. Lower Ice Wall Left & Right of the V-Funnel and Vertical Chute
+  // Left wall polygon: (0, 772) -> (288, 952) -> (304, 976) -> (304, 1280) -> (0, 1280)
+  // Right wall polygon: (720, 772) -> (432, 952) -> (416, 976) -> (416, 1280) -> (720, 1280)
+  ctx.save();
+
+  // Draw Left Ice Cliff
+  const wallGrad = ctx.createLinearGradient(0, 780, 0, H);
+  wallGrad.addColorStop(0, "#75ace4");
+  wallGrad.addColorStop(0.3, "#679fdc");
+  wallGrad.addColorStop(1, "#5c94d4");
+
+  ctx.fillStyle = wallGrad;
+  ctx.beginPath();
+  ctx.moveTo(-10, 766);
+  ctx.lineTo(290, 954);
+  ctx.quadraticCurveTo(306, 965, 306, 986);
+  ctx.lineTo(306, H + 10);
+  ctx.lineTo(-10, H + 10);
+  ctx.closePath();
+  ctx.fill();
+
+  // Draw Right Ice Cliff
+  ctx.beginPath();
+  ctx.moveTo(W + 10, 766);
+  ctx.lineTo(430, 954);
+  ctx.quadraticCurveTo(414, 965, 414, 986);
+  ctx.lineTo(414, H + 10);
+  ctx.lineTo(W + 10, H + 10);
+  ctx.closePath();
+  ctx.fill();
+
+  // Snowflakes & facet patches on lower blue walls
+  SNOWFLAKES.forEach((s) => drawSnowflake(s.x, s.y, s.r, s.rot));
+
+  // Thick glossy cyan-white ice ledge along the V-slopes and vertical chute walls
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  // White/cyan inner rim highlight band
+  ctx.strokeStyle = "#b8f6ff";
+  ctx.lineWidth = 22;
+  ctx.beginPath();
+  ctx.moveTo(-8, 774);
+  ctx.lineTo(286, 958);
+  ctx.quadraticCurveTo(302, 970, 302, 992);
+  ctx.lineTo(302, 1218);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(W + 8, 774);
+  ctx.lineTo(434, 958);
+  ctx.quadraticCurveTo(418, 970, 418, 992);
+  ctx.lineTo(418, 1218);
+  ctx.stroke();
+
+  // Deep navy outer contour line along the funnel (exact match to reference-level2.jpg)
+  ctx.strokeStyle = "#1d4294";
+  ctx.lineWidth = 6.5;
+  ctx.beginPath();
+  ctx.moveTo(-8, 764);
+  ctx.lineTo(292, 952);
+  ctx.quadraticCurveTo(307, 964, 307, 986);
+  ctx.lineTo(307, 1218);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(W + 8, 764);
+  ctx.lineTo(428, 952);
+  ctx.quadraticCurveTo(413, 964, 413, 986);
+  ctx.lineTo(413, 1218);
+  ctx.stroke();
+
+  // 3. Center Vertical 7-Slot Wooden Crate Column + Translucent Ice Backing
+  const chuteX = 310;
+  const chuteY = 908;
+  const chuteW = 100;
+  const chuteH = 294;
+
+  // Translucent cyan chute interior
+  const chuteGrad = ctx.createLinearGradient(chuteX, chuteY, chuteX + chuteW, chuteY);
+  chuteGrad.addColorStop(0, "rgba(165, 236, 252, 0.78)");
+  chuteGrad.addColorStop(0.5, "rgba(210, 248, 255, 0.88)");
+  chuteGrad.addColorStop(1, "rgba(155, 228, 248, 0.78)");
+  ctx.fillStyle = chuteGrad;
+  roundRect(ctx, chuteX, chuteY, chuteW, chuteH, 14);
+  ctx.fill();
+
+  // 4 Wooden crates stacked in the lower chute (1 crate = 1 fruit slot, SLOT_LIMIT = 4)
+  const dangerPulse = state.slot.length >= SLOT_LIMIT - 1 ? 0.5 + 0.5 * Math.sin(nowMs() * 0.012) : 0;
+  for (let i = 0; i < SLOT_LIMIT; i++) {
+    const boxH = 46;
+    const boxY = 1162 - i * 50 - boxH / 2;
+    const boxX = 316;
+    const boxW = 88;
+
+    // Warm tan wooden crate frame
+    const woodGrad = ctx.createLinearGradient(boxX, boxY, boxX, boxY + boxH);
+    woodGrad.addColorStop(0, "#e5b887");
+    woodGrad.addColorStop(1, "#c48d56");
+    ctx.fillStyle = woodGrad;
+    ctx.strokeStyle = i === SLOT_LIMIT - 1 && dangerPulse > 0 ? `rgba(255, 42, 32, ${0.55 + dangerPulse * 0.45})` : "#8c5828";
+    ctx.lineWidth = i === SLOT_LIMIT - 1 && dangerPulse > 0 ? 4.5 : 2.5;
+    roundRect(ctx, boxX, boxY, boxW, boxH, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner recessed wood panel + diagonal X braces
+    ctx.fillStyle = i === SLOT_LIMIT - 1 && dangerPulse > 0 ? `rgba(255, 210, 205, ${0.65 + dangerPulse * 0.3})` : "#f2cfa6";
+    roundRect(ctx, boxX + 6, boxY + 5, boxW - 12, boxH - 10, 3);
+    ctx.fill();
+
+    ctx.strokeStyle = "#d19b66";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(boxX + 8, boxY + 7);
+    ctx.lineTo(boxX + boxW - 8, boxY + boxH - 7);
+    ctx.moveTo(boxX + boxW - 8, boxY + 7);
+    ctx.lineTo(boxX + 8, boxY + boxH - 7);
+    ctx.stroke();
+  }
+
+  // If 3/4 crates are occupied, display pulsing warning label above the chute
+  if (dangerPulse > 0 && state.running) {
+    ctx.save();
+    ctx.globalAlpha = 0.65 + dangerPulse * 0.35;
+    drawOutlinedText(
+      "仅剩1格!",
+      W / 2,
+      936,
+      "900 22px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      "#ffe84d",
+      "#a8130d",
+      6
+    );
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function drawWovenBasket() {
+  // Reddish-brown woven basket at bottom of the vertical chute (x=360, y=1212)
+  // Drawn AFTER slot fruits so the basket rim naturally cradles the bottom fruit!
+  const bx = 304;
+  const by = 1188;
+  const bw = 112;
+  const bh = 58;
+
+  ctx.save();
+  // Basket body trapezoid with rounded bottom
+  ctx.beginPath();
+  ctx.moveTo(bx + 4, by);
+  ctx.lineTo(bx + bw - 4, by);
+  ctx.quadraticCurveTo(bx + bw, by + bh, bx + bw - 18, by + bh);
+  ctx.lineTo(bx + 18, by + bh);
+  ctx.quadraticCurveTo(bx, by + bh, bx + 4, by);
+  ctx.closePath();
+
+  const bGrad = ctx.createLinearGradient(bx, by, bx + bw, by + bh);
+  bGrad.addColorStop(0, "#a8443e");
+  bGrad.addColorStop(0.5, "#8f332e");
+  bGrad.addColorStop(1, "#6b201c");
+  ctx.fillStyle = bGrad;
+  ctx.fill();
+  ctx.lineWidth = 4.5;
+  ctx.strokeStyle = "#3d1210";
+  ctx.stroke();
+
+  // Woven criss-cross texture inside basket
+  ctx.save();
+  ctx.clip();
+  ctx.strokeStyle = "rgba(214, 108, 98, 0.55)";
+  ctx.lineWidth = 4;
+  for (let x = bx - 20; x < bx + bw + 20; x += 18) {
+    ctx.beginPath();
+    ctx.moveTo(x, by);
+    ctx.lineTo(x + 24, by + bh);
+    ctx.moveTo(x + 24, by);
+    ctx.lineTo(x, by + bh);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Thick braided top rim of the basket
+  ctx.beginPath();
+  ctx.roundRect(bx - 2, by - 6, bw + 4, 15, 7.5);
+  const rimGrad = ctx.createLinearGradient(bx, by - 6, bx, by + 9);
+  rimGrad.addColorStop(0, "#c75b52");
+  rimGrad.addColorStop(1, "#7d2822");
+  ctx.fillStyle = rimGrad;
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "#3d1210";
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawFruit(kind, x, y, r, dimmed, shakeOffset = 0, scale = 1, rot = 0) {
+  const f = sprites[kind % sprites.length];
+  const size = r * 2.38 * scale;
+  ctx.save();
+  ctx.translate(x + shakeOffset, y);
+  if (rot) ctx.rotate(rot);
+
+  // Soft contact shadow under each fruit for 3D depth
+  ctx.fillStyle = "rgba(16, 58, 96, 0.22)";
+  ctx.beginPath();
+  ctx.ellipse(2, r * 0.26, r * 0.86 * scale, r * 0.72 * scale, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const source = f.image && (f.ready || (f.image.dataset && f.image.dataset.ready === "1")) ? f.image : f.canvas;
+  ctx.drawImage(source, -size / 2, -size / 2, size, size);
+  ctx.restore();
+}
+function drawIceShell(x, y, r) {
+  ctx.save();
+  ctx.translate(x, y);
+  const size = r * 2.15;
+  const half = size / 2;
+
+  // Translucent glossy cyan ice cube encasing the fruit
+  const ig = ctx.createLinearGradient(-half, -half, half, half);
+  ig.addColorStop(0, "rgba(215, 250, 255, 0.72)");
+  ig.addColorStop(0.5, "rgba(130, 224, 255, 0.42)");
+  ig.addColorStop(1, "rgba(70, 175, 235, 0.68)");
+  ctx.fillStyle = ig;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+  ctx.lineWidth = 3.5;
+  roundRect(ctx, -half, -half, size, size, 18);
+  ctx.fill();
+  ctx.stroke();
+
+  // Outer icy blue contour
+  ctx.strokeStyle = "rgba(28, 108, 178, 0.75)";
+  ctx.lineWidth = 2;
+  roundRect(ctx, -half - 1.5, -half - 1.5, size + 3, size + 3, 19);
+  ctx.stroke();
+
+  // Diagonal specular ice glint + frost crack lines
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-half + 12, -half + 24);
+  ctx.lineTo(-half + 26, -half + 10);
+  ctx.moveTo(half - 24, half - 10);
+  ctx.lineTo(half - 10, half - 24);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawBoard() {
+  // Update spring physics for tiles
+  const shakeX = state.boardShake > 0 ? Math.sin(state.boardShake * 1.7) * 5 : 0;
+  if (state.boardShake > 0) state.boardShake--;
+
+  // Clip fruit pile cleanly to the upper ice field (y >= 148) so reserve rows wait unseen above header
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 148, W, 830);
+  ctx.clip();
+
+  const allActive = aliveTiles().sort((a, b) => a.y - b.y);
+  for (const t of allActive) {
+    t.x += (t.targetX - t.x) * 0.2;
+    if (Math.abs(t.targetY - t.y) > 0.5 || Math.abs(t.vy) > 0.1) {
+      t.vy = (t.vy || 0) + 1.25;
+      t.y += t.vy;
+      if (t.y >= t.targetY) {
+        t.y = t.targetY;
+        t.vy = -t.vy * 0.24; // crisp elastic bounce when landing
+        if (Math.abs(t.vy) < 1.2) t.vy = 0;
+      }
+    }
+
+    // Spring-back decay for blocked lunge (bumpX / bumpY)
+    if (t.bumpT > 0) {
+      t.bumpT--;
+      const phase = Math.sin((t.bumpT / 18) * Math.PI);
+      t.renderBumpX = t.bumpX * phase;
+      t.renderBumpY = t.bumpY * phase;
+    } else {
+      t.bumpX *= 0.72;
+      t.bumpY *= 0.72;
+      t.renderBumpX = t.bumpX;
+      t.renderBumpY = t.bumpY;
+    }
+    t.scale += (1 - t.scale) * 0.22;
+
+    const shake = t.shake > 0 ? Math.sin(t.shake * 1.9) * 6.5 : 0;
+    if (t.shake > 0) t.shake--;
+
+    const fx = t.x + (t.renderBumpX || 0) + shakeX;
+    const fy = t.y + (t.renderBumpY || 0);
+    drawFruit(
+      t.kind,
+      fx,
+      fy,
+      t.r,
+      false,
+      shake,
+      t.scale
+    );
+    if (t.frozen > 0) {
+      drawIceShell(fx + shake, fy, t.r * t.scale);
+    }
+  }
+  ctx.restore();
+
+  // Draw blocked collision trajectory & impact ring when user taps an obstructed fruit
+  for (let i = state.blockArcs.length - 1; i >= 0; i--) {
+    const arc = state.blockArcs[i];
+    const alpha = arc.life / arc.maxLife;
+    ctx.save();
+
+    // Glowing dashed path arrow from clicked fruit to blocking fruit
+    ctx.strokeStyle = `rgba(255, 68, 58, ${alpha * 0.92})`;
+    ctx.lineWidth = 6;
+    ctx.setLineDash([10, 6]);
+    ctx.beginPath();
+    ctx.moveTo(arc.x1, arc.y1);
+    ctx.lineTo(arc.x2, arc.y2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Highlight ring around blocking fruit
+    ctx.strokeStyle = `rgba(255, 215, 48, ${alpha * 0.95})`;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(arc.x2, arc.y2, 44, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Red collision badge at contact point
+    const mx = arc.cx || (arc.x1 + arc.x2) / 2;
+    const my = arc.cy || (arc.y1 + arc.y2) / 2;
+    ctx.fillStyle = `rgba(235, 38, 32, ${alpha})`;
+    ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(mx, my, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(mx - 6, my - 6);
+    ctx.lineTo(mx + 6, my + 6);
+    ctx.moveTo(mx + 6, my - 6);
+    ctx.lineTo(mx - 6, my + 6);
+    ctx.stroke();
+    ctx.restore();
+
+    arc.life--;
+    if (arc.life <= 0) state.blockArcs.splice(i, 1);
+  }
+
+  // Draw falling fruits sliding down the ice slope into the chute
+  for (const f of state.falling) {
+    drawFruit(f.kind, f.x, f.y, 35, false, 0, 1, f.rot);
+  }
+
+  // Draw fruits stacked inside the 4 wooden crates (1 fruit squarely inside each crate)
+  state.slot.forEach((kind, i) => {
+    const p = slotAnchor(i);
+    drawFruit(kind, p.x, p.y, 27, false);
+  });
+
+  // Draw the woven basket in front of the bottom slot fruit
+  drawWovenBasket();
+}
+
+function drawGearButton(cx, cy) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  const teeth = 8;
+  const outerR = 26;
+  const innerR = 20;
+  ctx.beginPath();
+  for (let i = 0; i < teeth * 2; i++) {
+    const a = (i * Math.PI) / teeth;
+    const r = i % 2 === 0 ? outerR : innerR;
+    const x = Math.cos(a) * r;
+    const y = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  ctx.lineWidth = 4.5;
+  ctx.strokeStyle = "#1b2838";
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
+  ctx.fillStyle = "#7cc5f2";
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "#1b2838";
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawAgeBadge(x, y) {
+  ctx.save();
+  const w = 52;
+  const h = 56;
+  ctx.fillStyle = "#48b92e";
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 3;
+  roundRect(ctx, x - w / 2, y - h / 2, w, h, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "900 20px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("8+", x, y - 7);
+  ctx.font = "700 10px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+  ctx.fillText("适龄提示", x, y + 15);
+  ctx.restore();
+}
+
+function drawCoinPill(x, y) {
+  ctx.save();
+  const pw = 148;
+  const ph = 46;
+  ctx.fillStyle = "rgba(255, 255, 255, 0.88)";
+  ctx.strokeStyle = "#2b5209";
+  ctx.lineWidth = 3.5;
+  roundRect(ctx, x - pw / 2, y - ph / 2, pw, ph, 23);
+  ctx.fill();
+  ctx.stroke();
+
+  // Glossy gold coin icon
+  const cx = x - pw / 2 + 25;
+  const cy = y;
+  const cg = ctx.createRadialGradient(cx - 4, cy - 4, 2, cx, cy, 16);
+  cg.addColorStop(0, "#fff68f");
+  cg.addColorStop(0.6, "#ffc81c");
+  cg.addColorStop(1, "#cc7a00");
+  ctx.fillStyle = cg;
+  ctx.strokeStyle = "#6e3b00";
+  ctx.lineWidth = 2.8;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  drawOutlinedText(
+    `${state.coins}`,
+    x + 14,
+    y + 1,
+    "900 23px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#ffe038",
+    "#5c3204",
+    5.5
+  );
+  ctx.restore();
+}
+
+function drawHud() {
+  const topY = 118 + Platform.safeTop;
+  // 1. Top-Left White Gear Icon + CADPA 8+ Badge
+  drawGearButton(64, topY);
+  drawAgeBadge(132, topY);
+
+  // 2. Top-Center Level Title: "第2关" with white fill & olive-green thick outline
+  drawOutlinedText(
+    `第${state.level + 1}关`,
+    W / 2,
+    topY,
+    "900 42px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#ffffff",
+    "#4a5d13",
+    9
+  );
+
+  // 2b. Top-Right Coin Pill (tap to open Daily Checkin / Fruit Book)
+  drawCoinPill(616, topY);
+  // 3. Left & Right Slope Stats: "进度 / 0%" and "剩余 / 174"
+  const remain = Math.max(0, state.total - state.cleared);
+  const pct = state.total ? Math.floor((state.cleared / state.total) * 100) : 0;
+
+  drawOutlinedText(
+    "进度",
+    82,
+    882,
+    "900 34px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#ffe14d",
+    "#4e5811",
+    8
+  );
+  drawOutlinedText(
+    `${pct}%`,
+    82,
+    928,
+    "900 36px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#ffffff",
+    "#4e5811",
+    8
+  );
+
+  drawOutlinedText(
+    "剩余",
+    638,
+    882,
+    "900 34px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#ffe14d",
+    "#4e5811",
+    8
+  );
+  drawOutlinedText(
+    `${remain}`,
+    638,
+    928,
+    "900 36px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#ffffff",
+    "#4e5811",
+    8
+  );
+
+  // 4. Three Green 3D Pill Tool Buttons with Floating Icons (Eliminate, Shake, Organize)
+  drawGreenToolButton(132, 1138, "消除", "dynamite", state.tools.remove);
+  drawGreenToolButton(588, 1026, "震动", "phone", state.tools.shake);
+  drawGreenToolButton(588, 1188, "整理", "arrows", state.tools.shuffle);
+  if (state.level === 0 && state.running) {
+    drawTutorialGuide();
+  }
+}
+function getTutorialStep() {
+  const unblocked = visibleAliveTiles().filter((t) => !blocked(t));
+  if (state.cleared === 0 && state.slot.length === 0 && state.falling.length === 0) {
+    const target = unblocked.find((t) => t.kind === 0) || unblocked[0];
+    return {
+      banner: "新手教学 ①：点击下方无遮挡的水果落入木箱",
+      sub: "先点一颗草莓，让它顺着冰道滑进第1个木箱",
+      target,
+    };
+  }
+  if (state.cleared === 0 && state.slot.length > 0 && state.falling.length === 0) {
+    const topKind = state.slot[state.slot.length - 1];
+    const matchTarget = unblocked.find((t) => t.kind === topKind);
+    if (matchTarget) {
+      return {
+        banner: "新手教学 ②：再点一颗同款水果，相邻2个即刻消除！",
+        sub: "木箱里上下相邻2颗相同水果会自动对撞消除",
+        target: matchTarget,
+      };
+    }
+  }
+  if (state.cleared >= 2 && state.cleared < 6) {
+    const topKind = state.slot.length > 0 ? state.slot[state.slot.length - 1] : -1;
+    const target = (topKind !== -1 && unblocked.find((t) => t.kind === topKind)) || unblocked[0];
+    return {
+      banner: "新手教学 ③：上方水果会自动滑落补位，清空全部过关！",
+      sub: "注意木箱最多存4颗，优先挑能成对消除的水果",
+      target,
+    };
+  }
+  return {
+    banner: "太棒了！消除剩余水果即可进入第2关（难度飙升！）",
+    sub: "点击顶部「第1关」也可随时在选关地图切换关卡",
+    target: null,
+  };
+}
+
+function drawTutorialGuide() {
+  const step = getTutorialStep();
+  if (!step) return;
+
+  const now = nowMs();
+  const pulse = Math.sin(now * 0.007);
+
+  // 1. Top instruction card in the upper ice sky (y = 215..325)
+  ctx.save();
+  const cardW = 636;
+  const cardH = 104;
+  const cardX = (W - cardW) / 2;
+  const cardY = 210;
+
+  ctx.fillStyle = "rgba(20, 62, 108, 0.22)";
+  roundRect(ctx, cardX, cardY + 6, cardW, cardH, 24);
+  ctx.fill();
+
+  const cg = ctx.createLinearGradient(cardX, cardY, cardX, cardY + cardH);
+  cg.addColorStop(0, "rgba(255, 254, 242, 0.95)");
+  cg.addColorStop(1, "rgba(235, 250, 210, 0.95)");
+  ctx.fillStyle = cg;
+  ctx.strokeStyle = "#3c6210";
+  ctx.lineWidth = 4.5;
+  roundRect(ctx, cardX, cardY, cardW, cardH, 24);
+  ctx.fill();
+  ctx.stroke();
+
+  drawOutlinedText(
+    step.banner,
+    W / 2,
+    cardY + 38,
+    "900 24px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#fffef0",
+    "#3b540d",
+    6
+  );
+  ctx.font = "700 19px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+  ctx.fillStyle = "#2b4c66";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(step.sub, W / 2, cardY + 76);
+
+  // 2. Pulsing target halo + bouncing pointer finger on recommended fruit
+  if (step.target) {
+    const tx = step.target.x;
+    const ty = step.target.y;
+    const ringR = 48 + pulse * 6;
+
+    ctx.strokeStyle = "#ffe135";
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(tx, ty, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(tx, ty, ringR + 7, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Bouncing upward vector pointer + "点这里" badge below target fruit
+    const ay = ty + 62 + pulse * 6;
+    ctx.fillStyle = "#ffe84d";
+    ctx.strokeStyle = "#4a2806";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty + 44 + pulse * 6);
+    ctx.lineTo(tx - 14, ay + 4);
+    ctx.lineTo(tx + 14, ay + 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    drawOutlinedText(
+      "点这里",
+      tx,
+      ay + 26,
+      "900 24px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      "#ffe84d",
+      "#4a2806",
+      7
+    );
+  }
+  ctx.restore();
+}
+
+function drawGreenToolButton(cx, cy, label, iconType, freeCount) {
+  const bw = 154;
+  const bh = 88;
+  const bx = cx - bw / 2;
+  const by = cy - bh / 2;
+
+  ctx.save();
+
+  // Outer dark-green pill base & shadow
+  ctx.fillStyle = "rgba(18, 48, 88, 0.28)";
+  roundRect(ctx, bx, by + 6, bw, bh, 24);
+  ctx.fill();
+
+  // Main lime-green 3D pill body
+  const g = ctx.createLinearGradient(bx, by, bx, by + bh);
+  g.addColorStop(0, "#a8e62e");
+  g.addColorStop(0.75, "#92d11e");
+  g.addColorStop(1, "#6ea812");
+  ctx.fillStyle = g;
+  ctx.strokeStyle = "#194709";
+  ctx.lineWidth = 5;
+  roundRect(ctx, bx, by, bw, bh, 24);
+  ctx.fill();
+  ctx.stroke();
+
+  // Bottom inner darker green lip
+  ctx.fillStyle = "#6ca614";
+  roundRect(ctx, bx + 4, by + bh - 16, bw - 8, 13, 18);
+  ctx.fill();
+
+  // Top-left white glossy bean highlight
+  ctx.save();
+  ctx.translate(bx + 22, by + 18);
+  ctx.rotate(-0.6);
+  ctx.fillStyle = "rgba(240, 255, 190, 0.85)";
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 12, 5.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Floating 3D Icon overlapping top of button
+  if (iconType === "dynamite") {
+    drawDynamiteIcon(cx + 4, by - 6);
+  } else if (iconType === "phone") {
+    drawVibratingPhoneIcon(cx, by - 10);
+  } else if (iconType === "arrows") {
+    drawShuffleArrowsIcon(cx, by - 6);
+  }
+
+  // Button label ("消除" / "震动" / "整理")
+  drawOutlinedText(
+    label,
+    cx,
+    by + 54,
+    "900 34px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#ffffff",
+    "#143d06",
+    8
+  );
+
+  ctx.restore();
+}
+
+function drawDynamiteIcon(x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(0.58);
+
+  // 3 red dynamite sticks bundled together
+  [-13, 0, 13].forEach((ox, idx) => {
+    const sg = ctx.createLinearGradient(ox - 8, -28, ox + 8, 28);
+    sg.addColorStop(0, "#ff7b3d");
+    sg.addColorStop(0.5, "#e83417");
+    sg.addColorStop(1, "#a61708");
+    ctx.fillStyle = sg;
+    ctx.strokeStyle = "#420c04";
+    ctx.lineWidth = 3.5;
+    roundRect(ctx, ox - 9, -28 + (idx === 1 ? -4 : 0), 18, 54, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    // Yellow top end cap
+    ctx.fillStyle = "#ffd24c";
+    ctx.beginPath();
+    ctx.ellipse(ox, -25 + (idx === 1 ? -4 : 0), 6, 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // White X binding tape
+  ctx.strokeStyle = "#eef6ff";
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.moveTo(-20, -10);
+  ctx.lineTo(20, 12);
+  ctx.moveTo(20, -10);
+  ctx.lineTo(-20, 12);
+  ctx.stroke();
+
+  // Golden fuse + glowing spark star
+  ctx.strokeStyle = "#ffc83b";
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(0, -32);
+  ctx.quadraticCurveTo(-12, -48, -28, -36);
+  ctx.stroke();
+
+  // Spark star at (-28, -36)
+  ctx.save();
+  ctx.translate(-28, -36);
+  ctx.fillStyle = "#fff8b8";
+  ctx.strokeStyle = "#5c2006";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  for (let i = 0; i < 12; i++) {
+    const a = (i * Math.PI) / 6;
+    const r = i % 2 === 0 ? 13 : 5.5;
+    if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function drawVibratingPhoneIcon(x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(-0.22);
+
+  // White smartphone body
+  ctx.fillStyle = "#f2f5fa";
+  ctx.strokeStyle = "#3b4654";
+  ctx.lineWidth = 3.5;
+  roundRect(ctx, -23, -34, 46, 68, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  // Light cyan screen
+  ctx.fillStyle = "#a8eefc";
+  roundRect(ctx, -18, -24, 36, 46, 4);
+  ctx.fill();
+
+  // Tiny cute fruit icons inside phone screen
+  [
+    [-7, 6, "#ff8c1a"],
+    [4, -6, "#ff9aa2"],
+    [8, 10, "#c93179"],
+  ].forEach(([fx, fy, col]) => {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(fx, fy, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // Home button & speaker
+  ctx.fillStyle = "#b8c2cc";
+  ctx.beginPath();
+  ctx.arc(0, 28, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Vibration wave arcs on top-left and bottom-right
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 4.5;
+  ctx.lineCap = "round";
+  [
+    [-28, -26, Math.PI * 0.9, Math.PI * 1.45],
+    [-34, -31, Math.PI * 0.9, Math.PI * 1.45],
+    [28, 22, -Math.PI * 0.1, Math.PI * 0.45],
+    [34, 27, -Math.PI * 0.1, Math.PI * 0.45],
+  ].forEach(([wx, wy, a1, a2]) => {
+    ctx.beginPath();
+    ctx.arc(wx, wy, 10, a1, a2);
+    ctx.stroke();
+  });
+
+  ctx.restore();
+}
+
+function drawShuffleArrowsIcon(x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+
+  // Upper Blue Curved Arrow pointing left-up
+  ctx.save();
+  ctx.translate(-6, -12);
+  ctx.fillStyle = "#36a9ff";
+  ctx.strokeStyle = "#102e4a";
+  ctx.lineWidth = 3.8;
+  ctx.beginPath();
+  ctx.moveTo(-26, 2);
+  ctx.quadraticCurveTo(-18, -20, 4, -22);
+  ctx.lineTo(4, -10);
+  ctx.quadraticCurveTo(22, -12, 28, 6);
+  ctx.quadraticCurveTo(10, -2, -4, 6);
+  ctx.lineTo(-4, 14);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Lower Yellow Curved Arrow pointing right-down
+  ctx.save();
+  ctx.translate(6, 10);
+  ctx.fillStyle = "#ffc82e";
+  ctx.strokeStyle = "#4a2e08";
+  ctx.lineWidth = 3.8;
+  ctx.beginPath();
+  ctx.moveTo(26, -2);
+  ctx.quadraticCurveTo(18, 20, -4, 22);
+  ctx.lineTo(-4, 10);
+  ctx.quadraticCurveTo(-22, 12, -28, -6);
+  ctx.quadraticCurveTo(-10, 2, 4, -6);
+  ctx.lineTo(4, -14);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function drawEffects() {
+  // 1. Combo ambient screen border glow
+  if (state.comboFlash > 0) {
+    state.comboFlash--;
+    ctx.save();
+    ctx.strokeStyle = `rgba(255, 232, 64, ${(state.comboFlash / 28) * 0.65})`;
+    ctx.lineWidth = 18;
+    ctx.strokeRect(0, 0, W, H);
+    ctx.restore();
+  }
+
+  // 2. Expanding juice splash rings on the ice
+  for (let i = state.stains.length - 1; i >= 0; i--) {
+    const st = state.stains[i];
+    st.r += (st.maxR - st.r) * 0.22;
+    st.life--;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, (st.life / st.maxLife) * 0.48);
+    ctx.fillStyle = st.color;
+    ctx.beginPath();
+    ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    if (st.life <= 0) state.stains.splice(i, 1);
+  }
+
+  // 3. Flying juice droplets & fruit pulp wedges
+  for (let i = state.sparks.length - 1; i >= 0; i--) {
+    const s = state.sparks[i];
+    s.x += s.vx;
+    s.y += s.vy;
+    s.vy += 0.26;
+    s.rot = (s.rot || 0) + (s.vrot || 0);
+    s.life--;
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, s.life / 34);
+    ctx.translate(s.x, s.y);
+    ctx.rotate(s.rot);
+    ctx.fillStyle = s.color;
+    if (s.isWedge) {
+      ctx.beginPath();
+      ctx.arc(0, 0, s.r * 1.45, 0, Math.PI);
+      ctx.closePath();
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.ellipse(0, 0, s.r * 1.15, s.r * 0.85, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    if (s.life <= 0) state.sparks.splice(i, 1);
+  }
+
+  // 4. Floating outlined texts
+  for (let i = state.texts.length - 1; i >= 0; i--) {
+    const t = state.texts[i];
+    t.y -= 1.3;
+    t.life--;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, t.life / 18);
+    const clampedX = Math.max(115, Math.min(W - 115, t.x));
+    drawOutlinedText(
+      t.text,
+      clampedX,
+      t.y,
+      "900 32px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      t.color || "#ffffff",
+      t.stroke || "#4a5d13",
+      7.5
+    );
+    ctx.restore();
+    if (t.life <= 0) state.texts.splice(i, 1);
+  }
+}
+
+function drawHomeScreen() {
+  const hm = state.homeMenu;
+  if (!hm) return;
+
+  const now = nowMs();
+  ctx.save();
+
+  // Translucent icy backdrop over the live fruit board
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, "rgba(22, 74, 128, 0.82)");
+  bg.addColorStop(0.6, "rgba(18, 58, 106, 0.86)");
+  bg.addColorStop(1, "rgba(12, 38, 76, 0.92)");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  const topY = 118 + Platform.safeTop;
+  drawGearButton(64, topY);
+  drawAgeBadge(132, topY);
+  drawCoinPill(616, topY);
+
+  // Floating showcase 3D fruits around the Hero Title
+  const heroFruits = [
+    { kind: 0, x: 130, y: 270, r: 44, phase: 0 },
+    { kind: 4, x: 590, y: 265, r: 44, phase: 1.2 },
+    { kind: 6, x: 155, y: 465, r: 42, phase: 2.4 },
+    { kind: 9, x: 565, y: 460, r: 42, phase: 3.6 },
+    { kind: 3, x: 360, y: 215, r: 46, phase: 4.8 },
+  ];
+  heroFruits.forEach((hf) => {
+    const dy = Math.sin(now * 0.004 + hf.phase) * 10;
+    drawFruit(hf.kind, hf.x, hf.y + dy, hf.r, false, 0, 1.05);
+  });
+
+  // 3D Hero Logo Banner
+  drawOutlinedText(
+    "消消水果",
+    W / 2,
+    348,
+    "900 84px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#fffef2",
+    "#2c5808",
+    16
+  );
+  drawOutlinedText(
+    "冰爽漏斗 · 鲜果对对消",
+    W / 2,
+    428,
+    "900 30px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#ffe44d",
+    "#4a3208",
+    8
+  );
+
+  // Center Showcase Card
+  const cardW = 540;
+  const cardH = 390;
+  const cardX = (W - cardW) / 2;
+  const cardY = 515;
+
+  ctx.fillStyle = "rgba(255, 254, 245, 0.94)";
+  ctx.strokeStyle = "#a6e22e";
+  ctx.lineWidth = 7;
+  roundRect(ctx, cardX, cardY, cardW, cardH, 34);
+  ctx.fill();
+  ctx.stroke();
+
+  const totalStars = Object.values(save.stars).reduce((a, b) => a + b, 0);
+  const unlockedFruits = Object.keys(save.fruitStats).filter((k) => save.fruitStats[k] > 0).length;
+  drawOutlinedText(
+    `当前进度：第 ${save.level + 1} 关`,
+    W / 2,
+    cardY + 62,
+    "900 34px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#fffef0",
+    "#3b5c0c",
+    7
+  );
+  ctx.font = "700 22px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+  ctx.fillStyle = "#2d4c66";
+  ctx.textAlign = "center";
+  ctx.fillText(`已获星级：★ ${totalStars}    |    已收集鲜果：${unlockedFruits}/${FRUITS.length} 种`, W / 2, cardY + 112);
+
+  hm.hitBoxes = [];
+
+  // Primary Big "开始第N关" Button
+  const mainBtnW = 420;
+  const mainBtnH = 84;
+  const mainBtnX = (W - mainBtnW) / 2;
+  const mainBtnY = cardY + 150;
+
+  ctx.fillStyle = "#1b4508";
+  roundRect(ctx, mainBtnX, mainBtnY + 6, mainBtnW, mainBtnH, 26);
+  ctx.fill();
+  const mg = ctx.createLinearGradient(mainBtnX, mainBtnY, mainBtnX, mainBtnY + mainBtnH);
+  mg.addColorStop(0, "#b8f23a");
+  mg.addColorStop(0.7, "#8ad11f");
+  mg.addColorStop(1, "#68a810");
+  ctx.fillStyle = mg;
+  ctx.strokeStyle = "#1b4508";
+  ctx.lineWidth = 5;
+  roundRect(ctx, mainBtnX, mainBtnY, mainBtnW, mainBtnH, 26);
+  ctx.fill();
+  ctx.stroke();
+  drawOutlinedText(
+    `开始第 ${save.level + 1} 关`,
+    W / 2,
+    mainBtnY + mainBtnH / 2,
+    "900 36px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#ffffff",
+    "#1b4508",
+    8
+  );
+  hm.hitBoxes.push({
+    x: mainBtnX,
+    y: mainBtnY,
+    w: mainBtnW,
+    h: mainBtnH,
+    action: () => {
+      state.homeMenu = null;
+      startLevel(save.level || 0);
+    },
+  });
+
+  // 3 Sub-buttons row: 每日签到 / 鲜果图鉴 / 选关地图
+  const subButtons = [
+    { label: "每日签到", action: openDailyCheckin, badge: save.lastSignDate !== getTodayKey() },
+    { label: "鲜果图鉴", action: openFruitBook, badge: false },
+    { label: "选关地图", action: () => { state.homeMenu = null; openMap(); }, badge: false },
+  ];
+  const subW = 144;
+  const subH = 64;
+  const subGap = 18;
+  const subStartX = (W - (subW * 3 + subGap * 2)) / 2;
+  const subY = cardY + 272;
+
+  subButtons.forEach((sb, idx) => {
+    const bx = subStartX + idx * (subW + subGap);
+    ctx.fillStyle = "#6e3d06";
+    roundRect(ctx, bx, subY + 5, subW, subH, 18);
+    ctx.fill();
+
+    const sg = ctx.createLinearGradient(bx, subY, bx, subY + subH);
+    sg.addColorStop(0, "#ffd84d");
+    sg.addColorStop(1, "#f09418");
+    ctx.fillStyle = sg;
+    ctx.strokeStyle = "#6e3d06";
+    ctx.lineWidth = 4;
+    roundRect(ctx, bx, subY, subW, subH, 18);
+    ctx.fill();
+    ctx.stroke();
+
+    drawOutlinedText(
+      sb.label,
+      bx + subW / 2,
+      subY + subH / 2,
+      "900 23px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      "#ffffff",
+      "#5c3004",
+      5.5
+    );
+
+    if (sb.badge) {
+      ctx.fillStyle = "#ff2c24";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(bx + subW - 8, subY + 8, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    hm.hitBoxes.push({ x: bx, y: subY, w: subW, h: subH, action: sb.action });
+  });
+
+  // Mandatory Healthy Gaming Counsel at bottom of Home Screen (for WeChat/Douyin audit compliance)
+  ctx.font = "600 17px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+  ctx.fillStyle = "rgba(225, 242, 255, 0.85)";
+  ctx.textAlign = "center";
+  ctx.fillText("《健康游戏忠告》", W / 2, 1142);
+  ctx.fillText("抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。", W / 2, 1172);
+  ctx.fillText("适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。", W / 2, 1200);
+
+  ctx.restore();
+}
+function wrapLines(text, maxWidth, font) {
+  ctx.save();
+  ctx.font = font;
+  const paragraphs = String(text || "").split("\n");
+  const lines = [];
+  for (const para of paragraphs) {
+    let cur = "";
+    for (const ch of para) {
+      const next = cur + ch;
+      if (ctx.measureText(next).width > maxWidth && cur.length > 0) {
+        lines.push(cur);
+        cur = ch;
+      } else {
+        cur = next;
+      }
+    }
+    if (cur) lines.push(cur);
+  }
+  ctx.restore();
+  return lines;
+}
+
+function drawCanvasModal() {
+  const m = state.modal;
+  if (!m) return;
+
+  ctx.save();
+  // Dimmed backdrop
+  ctx.fillStyle = "rgba(10, 32, 62, 0.62)";
+  ctx.fillRect(0, 0, W, H);
+
+  const cardW = 580;
+  const textFont = "700 22px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+  const lines = wrapLines(m.text, cardW - 76, textFont);
+
+  // Layout action buttons in 2 columns if > 3 buttons, else 1 or 2 per row
+  const actions = m.actions || [];
+  const cols = actions.length > 3 ? 2 : actions.length === 2 ? 2 : 1;
+  const btnRows = Math.ceil(actions.length / cols);
+  const btnH = 66;
+  const btnGapY = 18;
+  const cardH = Math.min(H - 120, 175 + lines.length * 34 + btnRows * (btnH + btnGapY) + 28);
+  const cardX = (W - cardW) / 2;
+  const cardY = (H - cardH) / 2;
+
+  // Outer lime-green rim + dark olive border matching game UI
+  ctx.fillStyle = "rgba(6, 22, 44, 0.45)";
+  roundRect(ctx, cardX, cardY + 12, cardW, cardH, 36);
+  ctx.fill();
+
+  ctx.fillStyle = "#a6e22e";
+  ctx.strokeStyle = "#2b5209";
+  ctx.lineWidth = 6;
+  roundRect(ctx, cardX - 6, cardY - 6, cardW + 12, cardH + 12, 40);
+  ctx.fill();
+  ctx.stroke();
+
+  const bgGrad = ctx.createLinearGradient(cardX, cardY, cardX, cardY + cardH);
+  bgGrad.addColorStop(0, "#fffef8");
+  bgGrad.addColorStop(1, "#fff1d0");
+  ctx.fillStyle = bgGrad;
+  ctx.strokeStyle = "#3c6210";
+  ctx.lineWidth = 6;
+  roundRect(ctx, cardX, cardY, cardW, cardH, 34);
+  ctx.fill();
+  ctx.stroke();
+
+  // Modal Title
+  drawOutlinedText(
+    m.title,
+    W / 2,
+    cardY + 58,
+    "900 40px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#fffef2",
+    "#4a5d13",
+    9
+  );
+
+  // Modal Body Lines
+  ctx.font = textFont;
+  ctx.fillStyle = "#2c465e";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  lines.forEach((line, idx) => {
+    ctx.fillText(line, W / 2, cardY + 124 + idx * 34);
+  });
+
+  // Action Buttons & HitBoxes
+  m.hitBoxes = [];
+  const startY = cardY + 138 + lines.length * 34;
+  const btnW = cols === 2 ? 236 : 340;
+  const gapX = 24;
+
+  actions.forEach((act, idx) => {
+    const r = Math.floor(idx / cols);
+    const c = idx % cols;
+    const itemsInRow = Math.min(cols, actions.length - r * cols);
+    const totalRowW = itemsInRow * btnW + (itemsInRow - 1) * gapX;
+    const bx = (W - totalRowW) / 2 + c * (btnW + gapX);
+    const by = startY + r * (btnH + btnGapY);
+
+    // Button shadow
+    ctx.fillStyle = "#1b4508";
+    roundRect(ctx, bx, by + 5, btnW, btnH, 20);
+    ctx.fill();
+
+    const btnGrad = ctx.createLinearGradient(bx, by, bx, by + btnH);
+    if (act.style === "locked") {
+      btnGrad.addColorStop(0, "#b8c4cc");
+      btnGrad.addColorStop(1, "#8c9aa6");
+    } else if (act.style === "secondary") {
+      btnGrad.addColorStop(0, "#ffd452");
+      btnGrad.addColorStop(1, "#f09819");
+    } else {
+      btnGrad.addColorStop(0, "#b5ea3f");
+      btnGrad.addColorStop(0.7, "#8ed124");
+      btnGrad.addColorStop(1, "#6fb314");
+    }
+    ctx.fillStyle = btnGrad;
+    ctx.strokeStyle = act.style === "locked" ? "#4a5864" : "#1e4b09";
+    ctx.lineWidth = 4.5;
+    roundRect(ctx, bx, by, btnW, btnH, 20);
+    ctx.fill();
+    ctx.stroke();
+
+    const fontSize = act.label.length > 7 ? 21 : 25;
+    drawOutlinedText(
+      act.label,
+      bx + btnW / 2,
+      by + btnH / 2,
+      `900 ${fontSize}px 'PingFang SC', 'Microsoft YaHei', sans-serif`,
+      "#ffffff",
+      act.style === "locked" ? "#3b4854" : "#184207",
+      6
+    );
+
+    m.hitBoxes.push({ x: bx, y: by, w: btnW, h: btnH, action: act.action });
+  });
+
+  ctx.restore();
+}
+
+function scheduleNextFrame(cb) {
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(cb);
+  } else if (canvas && typeof canvas.requestAnimationFrame === "function") {
+    canvas.requestAnimationFrame(cb);
+  } else {
+    setTimeout(cb, 16);
+  }
+}
+
+function frame() {
+  updateFalling();
+
+  ctx.save();
+  if (canvas.width !== W || canvas.height !== H) {
+    const fullSky = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    fullSky.addColorStop(0, "#7ec6f6");
+    fullSky.addColorStop(0.55, "#8ddcf2");
+    fullSky.addColorStop(1, "#5c94d4");
+    ctx.fillStyle = fullSky;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.translate(Platform.offsetX, Platform.offsetY);
+    ctx.scale(Platform.viewScale, Platform.viewScale);
+  }
+
+  drawScene();
+  drawBoard();
+  drawHud();
+  drawEffects();
+  drawHomeScreen();
+  drawCanvasModal();
+  ctx.restore();
+
+  scheduleNextFrame(frame);
+}
+
+function handlePointerDown(p) {
+  // Start looping BGM on first user touch
+  Audio.startBgm();
+  // 1. If a Canvas Modal is open, route clicks exclusively to modal buttons
+  if (state.modal) {
+    const boxes = state.modal.hitBoxes || [];
+    for (const box of boxes) {
+      if (p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h) {
+        Audio.play("pick");
+        Platform.vibrate("light");
+        box.action();
+        return;
+      }
+    }
+    return;
+  }
+
+  // 2. If Home Screen is open, route clicks to home screen buttons + age badge
+  if (state.homeMenu) {
+    const topY = 118 + Platform.safeTop;
+    if (Math.hypot(p.x - 64, p.y - topY) <= 36) {
+      openSettings();
+      return;
+    }
+    if (Math.abs(p.x - 132) <= 32 && Math.abs(p.y - topY) <= 32) {
+      openAgeNotice();
+      return;
+    }
+    if (Math.abs(p.x - 616) <= 78 && Math.abs(p.y - topY) <= 28) {
+      openDailyCheckin();
+      return;
+    }
+    const boxes = state.homeMenu.hitBoxes || [];
+    for (const box of boxes) {
+      if (p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h) {
+        Audio.play("pick");
+        Platform.vibrate("light");
+        box.action();
+        return;
+      }
+    }
+    return;
+  }
+
+  const topY = 118 + Platform.safeTop;
+  // Top-left gear button
+  if (Math.hypot(p.x - 64, p.y - topY) <= 36) {
+    openSettings();
+    return;
+  }
+  // Top-left CADPA 8+ Age Badge
+  if (Math.abs(p.x - 132) <= 30 && Math.abs(p.y - topY) <= 32) {
+    openAgeNotice();
+    return;
+  }
+  // Top-right Coin Pill (tap to open Daily Checkin / Fruit Book)
+  if (Math.abs(p.x - 616) <= 78 && Math.abs(p.y - topY) <= 28) {
+    openDailyCheckin();
+    return;
+  }
+  // Top-center level title (tap to switch level quickly)
+  if (p.x >= 260 && p.x <= 460 && p.y >= topY - 38 && p.y <= topY + 38) {
+    openMap();
+    return;
+  }
+  if (!state.running) return;
+
+  // Left Bottom Button: 消除 (cx=132, cy=1138)
+  if (Math.abs(p.x - 132) <= 84 && Math.abs(p.y - 1138) <= 56) {
+    useEliminate();
+    return;
+  }
+  // Right Upper Button: 震动 (cx=588, cy=1026)
+  if (Math.abs(p.x - 588) <= 84 && Math.abs(p.y - 1026) <= 56) {
+    useShake();
+    return;
+  }
+  // Right Lower Button: 整理 (cx=588, cy=1188)
+  if (Math.abs(p.x - 588) <= 84 && Math.abs(p.y - 1188) <= 56) {
+    useShuffle();
+    return;
+  }
+
+  // Hit-test visible fruits
+  const candidates = visibleAliveTiles()
+    .map((t) => ({ tile: t, dist: Math.hypot(p.x - t.x, p.y - t.y) }))
+    .filter((item) => item.dist <= item.tile.r * 1.12)
+    .sort((a, b) => a.dist - b.dist);
+
+  if (candidates.length) {
+    pickTile(candidates[0].tile);
+  }
+}
+
+Platform.bindTouch(canvas, handlePointerDown);
+
+// Prepare saved level in background and show the 3D Home Screen with Healthy Gaming Counsel on boot
+startLevel(save.level || 0);
+openHomeScreen();
+scheduleNextFrame(frame);
