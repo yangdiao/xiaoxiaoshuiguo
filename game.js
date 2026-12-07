@@ -614,16 +614,16 @@ function getFruitPhysR(kind) {
 }
 
 /**
- * Physical V-slope floor supporting waiting fruits on the board:
- * Sits right on the white V-funnel ice slope (with a gentle arch bridge across the throat x=304..416)
- * so bottom-row fruits visibly touch the ice slope and can roll straight into the chute when tapped.
+ * Invisible V-trough floor supporting waiting fruits on the board:
+ * Kept ~46px above the white V-funnel ice slope (and capped at y <= 872 - physR in the center)
+ * so there is a clean, visible ice runway between the waiting fruit pile and the wooden crate mouth.
  */
 function getPileFloorY(x, physR = 31) {
   const clampedX = Math.max(46, Math.min(W - 46, x));
-  if (clampedX < 304) return 772 + (clampedX / 304) * 184 - physR;
-  if (clampedX > 416) return 772 + ((720 - clampedX) / 304) * 184 - physR;
-  const norm = (clampedX - 360) / 56;
-  return 956 - (1 - norm * norm) * 10 - physR;
+  if (clampedX < 252) return 724 + (clampedX / 252) * 144 - physR;
+  if (clampedX > 468) return 724 + ((720 - clampedX) / 252) * 144 - physR;
+  const norm = (clampedX - 360) / 108;
+  return 868 + norm * norm * 4 - physR;
 }
 
 function buildPileLayout(levelIndex) {
@@ -650,7 +650,7 @@ function buildPileLayout(levelIndex) {
     return tutorialRows.map((item, idx) => {
       const r = 42;
       const physR = getFruitPhysR(item.kind);
-      const floorY = Math.round(getPileFloorY(item.x, physR) - 28);
+      const floorY = Math.round(getPileFloorY(item.x, physR));
       const restY = item.row === 0 ? floorY : Math.round(floorY - physR * 2.15);
       return {
         id: idx,
@@ -898,7 +898,7 @@ function solvePileEquilibrium(tileList, levelIndex = state.level) {
     const placed = [];
     for (const t of sorted) {
       const physR = t.physR || getFruitPhysR(t.kind);
-      let restY = Math.round(getPileFloorY(t.targetX, physR) - 28);
+      let restY = Math.round(getPileFloorY(t.targetX, physR));
       for (const p of placed) {
         if (Math.abs(t.targetX - p.targetX) < 30) {
           restY = Math.min(restY, Math.round(p.targetY - physR * 2.15));
@@ -999,24 +999,10 @@ function findBlockingTiles(tile) {
   const floorY = getPileFloorY(tile.x, r1);
   const onSlopeFloor = tile.y >= floorY - 6;
 
-  // If the fruit is already resting on the bottom V-slope, it rolls inward along the slope when picked!
-  // Only block it if another fruit on the slope immediately inward/below physically blocks its rolling path.
+  // Bottom-row fruits resting on the V-trough floor have a clear 46px drop gap onto the ice slope below,
+  // so they can always drop onto the slope and roll into the chute!
   if (onSlopeFloor && state.level > 0) {
-    const inwardDir = tile.x < W / 2 - 28 ? 1 : tile.x > W / 2 + 28 ? -1 : 0;
-    if (inwardDir === 0) return []; // right at the throat mouth — 100% unblocked!
-    for (const other of state.tiles) {
-      if (other.id === tile.id || other.removed || other.falling) continue;
-      const r2 = other.physR || getFruitPhysR(other.kind);
-      const dx = other.x - tile.x;
-      const dy = other.y - tile.y;
-      const dist = Math.hypot(dx, dy);
-      // Only blocked if an inward fruit is actually touching/overlapping its downward slope path
-      if (dx * inwardDir > 10 && dy > 10 && dist < (r1 + r2) * 0.96) {
-        directSupports.push({ tile: other, dist });
-      }
-    }
-    directSupports.sort((a, b) => a.dist - b.dist);
-    return directSupports.map((b) => b.tile);
+    return [];
   }
 
   for (const other of state.tiles) {
