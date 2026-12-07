@@ -607,47 +607,70 @@ function getSlopeY(x) {
   return 962;
 }
 
+/**
+ * Invisible V-trough floor supporting waiting fruits on the board:
+ * Sits ~54px above the physical V-funnel ice slope so the entire bottom row of 6-7 fruits
+ * has a clean vertical drop gap onto the ice slope and can roll freely down into the chute
+ * without being blocked by adjacent bottom-row neighbors.
+ */
+function getPileFloorY(x, r = 40) {
+  const clampedX = Math.max(48, Math.min(W - 48, x));
+  if (clampedX < 304) return 716 + (clampedX / 304) * 144 - r * 0.85;
+  if (clampedX > 416) return 716 + ((720 - clampedX) / 304) * 144 - r * 0.85;
+  const norm = (clampedX - 360) / 56;
+  return 862 - (1 - norm * norm) * 10 - r * 0.85;
+}
+
 function buildPileLayout(levelIndex) {
   const cfg = LEVELS[levelIndex];
   // Hand-crafted Level 1 (index 0): 12 fruits (3 kinds x 4), arranged in 2 neat rows
   // Bottom row (6 unblocked fruits) has immediate matching pairs, Top row (6 obstructed fruits) sits above them!
   if (levelIndex === 0) {
     const tutorialRows = [
-      // Bottom row (row 0 — unblocked, ready to pick)
-      { col: 0, row: 0, x: 112, y: 660, kind: 0 }, // Strawberry
-      { col: 1, row: 0, x: 210, y: 695, kind: 0 }, // Strawberry (pair right next to it!)
-      { col: 2, row: 0, x: 310, y: 722, kind: 4 }, // Orange
-      { col: 3, row: 0, x: 410, y: 722, kind: 2 }, // Blueberry
-      { col: 4, row: 0, x: 510, y: 695, kind: 4 }, // Orange
-      { col: 5, row: 0, x: 608, y: 660, kind: 2 }, // Blueberry
-      // Upper row (row 1 — initially blocked by bottom row, slides down when bottom clears!)
-      { col: 0, row: 1, x: 112, y: 548, kind: 1 }, // Peach
-      { col: 1, row: 1, x: 210, y: 582, kind: 1 }, // Peach
-      { col: 2, row: 1, x: 310, y: 610, kind: 0 }, // Strawberry
-      { col: 3, row: 1, x: 410, y: 610, kind: 0 }, // Strawberry
-      { col: 4, row: 1, x: 510, y: 582, kind: 2 }, // Blueberry
-      { col: 5, row: 1, x: 608, y: 548, kind: 2 }, // Blueberry
+      // Bottom row (row 0 — resting right on the V-slope, unblocked, ready to pick)
+      { col: 0, row: 0, x: 112, kind: 0 }, // Strawberry
+      { col: 1, row: 0, x: 210, kind: 0 }, // Strawberry (pair right next to it!)
+      { col: 2, row: 0, x: 310, kind: 4 }, // Orange
+      { col: 3, row: 0, x: 410, kind: 2 }, // Blueberry
+      { col: 4, row: 0, x: 510, kind: 4 }, // Orange
+      { col: 5, row: 0, x: 608, kind: 2 }, // Blueberry
+      // Upper row (row 1 — resting directly on top of bottom row; drops smoothly when bottom clears!)
+      { col: 0, row: 1, x: 112, kind: 1 }, // Peach
+      { col: 1, row: 1, x: 210, kind: 1 }, // Peach
+      { col: 2, row: 1, x: 310, kind: 0 }, // Strawberry
+      { col: 3, row: 1, x: 410, kind: 0 }, // Strawberry
+      { col: 4, row: 1, x: 510, kind: 2 }, // Blueberry
+      { col: 5, row: 1, x: 608, kind: 2 }, // Blueberry
     ];
-    return tutorialRows.map((item, idx) => ({
-      id: idx,
-      kind: item.kind,
-      col: item.col,
-      row: item.row,
-      x: item.x,
-      y: item.y - 60,
-      targetX: item.x,
-      targetY: item.y,
-      vx: 0,
-      vy: 0,
-      r: 42,
-      removed: false,
-      falling: false,
-      shake: 0,
-      bumpX: 0,
-      bumpY: 0,
-      bumpT: 0,
-      scale: 1,
-    }));
+    return tutorialRows.map((item, idx) => {
+      const r = 42;
+      const floorY = Math.round(getPileFloorY(item.x, r));
+      const restY = item.row === 0 ? floorY : Math.round(floorY - r * 1.92);
+      return {
+        id: idx,
+        kind: item.kind,
+        col: item.col,
+        row: item.row,
+        x: item.x,
+        y: restY - 48 - item.row * 18,
+        targetX: item.x,
+        targetY: restY,
+        vx: 0,
+        vy: 0,
+        rot: 0,
+        r,
+        frozen: 0,
+        removed: false,
+        falling: false,
+        shake: 0,
+        bumpX: 0,
+        bumpY: 0,
+        bumpT: 0,
+        scale: 1,
+        scaleX: 1,
+        scaleY: 1,
+      };
+    });
   }
   const rand = mulberry32((levelIndex + 1) * 98765 + 13579);
 
@@ -675,13 +698,10 @@ function buildPileLayout(levelIndex) {
     pairIdx += chunkCount;
   }
 
-  // Generate an organic 2D physics-packed fruit pile above the V-funnel slope
-  // matching reference-level2.jpg: fruits sit in a natural staggered honeycomb/pile
-  // where upper fruits rest in the valleys between lower fruits, and reserve fruits
-  // wait above the top border (y < 150) ready to slide down as space opens!
-  // Reuse cols from above
+  // Generate an authentic 2D physics-packed fruit pile above the V-funnel slope:
+  // Upper fruits nestle directly into the valleys between lower fruits in true physical contact.
   const radius = 40;
-  const minDist = radius * 1.92; // 76.8px physical contact distance
+  const minDist = radius * 1.94; // 77.6px physical contact distance
   const colMinX = 64;
   const colMaxX = W - 64;
   const colStep = (colMaxX - colMinX) / (cols - 1);
@@ -692,31 +712,22 @@ function buildPileLayout(levelIndex) {
   for (let idx = 0; idx < bag.length; idx++) {
     const row = Math.floor(idx / cols);
     const c = idx % cols;
-    // Stagger odd rows by half a column for organic honeycomb packing like reference-level2.jpg
-    const stagger = (row % 2 === 1 ? 0.42 : -0.18) * colStep;
-    const jitterX = (rand() - 0.5) * 26;
-    const x = Math.max(56, Math.min(W - 56, Math.round(colMinX + c * colStep + stagger + jitterX)));
+    const stagger = (row % 2 === 1 ? 0.44 : -0.16) * colStep;
+    const jitterX = (rand() - 0.5) * 22;
+    let x = Math.max(56, Math.min(W - 56, Math.round(colMinX + c * colStep + stagger + jitterX)));
 
-    // Initial pile has intentional breathing gaps (~18-32px between layers) so when you tap an
-    // upper obstructed fruit, it genuinely drops down through the gap and lodges directly on top
-    // of the blocking fruit below it without bouncing back to its old position!
-    const slopeFloorY = Math.min(736, getSlopeY(x) - 66 - (Math.abs(x - W / 2) < 90 ? 28 : 0));
-    let restY = slopeFloorY;
-
+    let restY = getPileFloorY(x, radius);
     for (const p of placed) {
       const dx = Math.abs(x - p.x);
       if (dx < minDist) {
         const dy = Math.sqrt(minDist * minDist - dx * dx);
-        const candidateY = p.targetY - dy - (14 + (idx % 3) * 5);
+        const candidateY = p.targetY - dy;
         if (candidateY < restY) {
           restY = candidateY;
         }
       }
     }
-    const targetY = Math.round(restY - (rand() * 5));
-    // Starting from Level 2 (index 1 has 8 frozen fruits, Level 3+ scales up),
-    // upper-row fruits can be encased in a 3D crystal ice block!
-    // Tap a frozen fruit (or use Shake) to shatter its ice shell first!
+    const targetY = Math.round(restY);
     const canFreeze = levelIndex >= 1 && row >= 1 && row <= 5;
     const freezeModulo = levelIndex === 1 ? 11 : Math.max(4, 9 - Math.floor(levelIndex / 3));
     const isFrozen = canFreeze && (idx % freezeModulo === 3);
@@ -727,11 +738,12 @@ function buildPileLayout(levelIndex) {
       col: c,
       row,
       x,
-      y: targetY - 80 - Math.min(row, 8) * 10,
+      y: targetY - 42 - Math.min(row, 6) * 6,
       targetX: x,
       targetY,
       vx: 0,
       vy: 0,
+      rot: 0,
       r: radius,
       frozen: isFrozen ? 1 : 0,
       removed: false,
@@ -741,9 +753,24 @@ function buildPileLayout(levelIndex) {
       bumpY: 0,
       bumpT: 0,
       scale: 1,
+      scaleX: 1,
+      scaleY: 1,
     };
     placed.push(t);
     tiles.push(t);
+  }
+
+  // Pre-relax initial pile for 18 solver ticks so every fruit starts snugly settled in a real physical pocket
+  for (let pass = 0; pass < 18; pass++) {
+    stepPilePhysics(tiles, 0, true);
+  }
+  for (const t of tiles) {
+    t.targetX = t.x;
+    t.targetY = t.y;
+    t.y -= 36; // subtle entry drop-in on level start
+    t.vx = 0;
+    t.vy = 2;
+    t.rot = 0;
   }
   return tiles;
 }
@@ -758,18 +785,158 @@ function visibleAliveTiles() {
 }
 
 /**
- * Checks if `tile` has any other fruit below it blocking its downward path to the funnel.
- * Returns all blocking tiles below it sorted by vertical proximity, or empty array if clear!
+ * Real-time 2D circle physics solver for the waiting fruit pile:
+ * - Gravity pulls unsupported fruits straight down into gaps.
+ * - Circle-circle normal resolution lets upper fruits roll smoothly down the curved shoulders
+ *   of lower fruits into natural valleys.
+ * - Floor & slope friction prevents spontaneous avalanches into the center throat while
+ *   keeping every fruit responsive when its support is removed.
+ */
+function stepPilePhysics(tileList, levelIndex = state.level, isInit = false) {
+  const n = tileList.length;
+  if (n === 0) return;
+
+  const isTutorial = levelIndex === 0;
+  const gravity = isInit ? 1.15 : 0.88;
+
+  // 1. Integrate gravity & velocity with damping
+  for (let i = 0; i < n; i++) {
+    const t = tileList[i];
+    t.vy = Math.min(16, (t.vy || 0) + gravity);
+    if (isTutorial) {
+      // Tutorial columns stay aligned horizontally for beginner clarity
+      t.vx = (t.targetX - t.x) * 0.25;
+    } else {
+      t.vx = (t.vx || 0) * 0.82;
+    }
+    t.x += t.vx;
+    t.y += t.vy;
+    if (!isInit && Math.abs(t.vx) > 0.08) {
+      t.rot = Math.max(-0.48, Math.min(0.48, (t.rot || 0) + (t.vx / t.r) * 0.55));
+    } else if (!isInit) {
+      t.rot = (t.rot || 0) * 0.92;
+    }
+  }
+
+  // 2. Iterative circle-circle & boundary constraint relaxation (3 sub-iterations for rock-solid stacking)
+  const iterations = isInit ? 4 : 3;
+  for (let iter = 0; iter < iterations; iter++) {
+    // Sort bottom-up so floor support propagates cleanly upward through the pile
+    tileList.sort((a, b) => b.y - a.y);
+
+    for (let i = 0; i < n; i++) {
+      const a = tileList[i];
+      const minX = 16 + a.r;
+      const maxX = W - 16 - a.r;
+      if (a.x < minX) {
+        a.x = minX;
+        if (a.vx < 0) a.vx = -a.vx * 0.2;
+      } else if (a.x > maxX) {
+        a.x = maxX;
+        if (a.vx > 0) a.vx = -a.vx * 0.2;
+      }
+
+      // V-slope & throat gate boundary
+      const floorY = getPileFloorY(a.x, a.r);
+      if (a.y > floorY) {
+        const pen = a.y - floorY;
+        a.y = floorY;
+        if (!isInit && a.vy > 4.2) {
+          const squash = Math.min(0.14, a.vy * 0.012);
+          a.scaleX = 1 + squash;
+          a.scaleY = 1 - squash;
+        }
+        if (a.vy > 0) a.vy = -a.vy * 0.14;
+        // Slope static friction: fruits resting on the V-slope stay put unless pushed from above
+        a.vx *= 0.65;
+        if (pen > 0.5 && Math.abs(a.vx) < 0.35) a.vx = 0;
+      }
+    }
+
+    // Pairwise circle-circle collision resolution
+    for (let i = 0; i < n; i++) {
+      const a = tileList[i];
+      for (let j = i + 1; j < n; j++) {
+        const b = tileList[j];
+        const dy = b.y - a.y;
+        const minDist = (a.r + b.r) * 0.965;
+        if (Math.abs(dy) >= minDist) continue;
+        const dx = b.x - a.x;
+        if (Math.abs(dx) >= minDist) continue;
+
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= minDist * minDist) continue;
+
+        const dist = Math.sqrt(distSq) || 0.01;
+        const overlap = minDist - dist;
+        let nx = dx / dist;
+        let ny = dy / dist;
+        // Prevent unstable perfectly-vertical balance by nudging tiny symmetry
+        if (Math.abs(nx) < 0.02 && !isTutorial) {
+          nx = ((a.id + b.id) % 2 === 0 ? 1 : -1) * 0.04;
+        }
+
+        // Lower fruit (smaller index after b.y - a.y sort is `a`) bears more weight so the bottom stays anchored
+        const aOnFloor = a.y >= getPileFloorY(a.x, a.r) - 2;
+        const weightA = aOnFloor ? 0.12 : 0.32;
+        const weightB = 1 - weightA;
+
+        if (!isTutorial) {
+          a.x -= nx * overlap * weightA;
+          b.x += nx * overlap * weightB;
+        }
+        a.y -= ny * overlap * weightA;
+        b.y += ny * overlap * weightB;
+
+        // Velocity impulse transfer along contact normal
+        const rvx = b.vx - a.vx;
+        const rvy = b.vy - a.vy;
+        const vn = rvx * nx + rvy * ny;
+        if (vn < 0) {
+          if (!isInit && vn < -4.5) {
+            const squash = Math.min(0.11, -vn * 0.01);
+            b.scaleX = 1 + squash;
+            b.scaleY = 1 - squash;
+          }
+          const imp = -(1 + 0.12) * vn;
+          if (!isTutorial) {
+            // Roll smoothly into valleys with moderate tangential damping
+            a.vx -= nx * imp * weightA * 0.55;
+            b.vx += nx * imp * weightB * 0.65;
+          }
+          a.vy -= ny * imp * weightA;
+          b.vy += ny * imp * weightB;
+        }
+      }
+    }
+  }
+
+  // 3. Micro-sleep threshold so settled fruits never jitter
+  for (let i = 0; i < n; i++) {
+    const t = tileList[i];
+    if (Math.abs(t.vx) < 0.08) t.vx = 0;
+    if (Math.abs(t.vy) < 0.12) t.vy = 0;
+    t.targetX = t.x;
+    t.targetY = t.y;
+  }
+}
+
+/**
+ * Checks if `tile` has any other fruit below it blocking its physical path to the V-slope / funnel.
+ * Considers both direct downward path and inward slide along the V-slope toward x = 360.
  */
 function findBlockingTiles(tile) {
   const blockers = [];
   for (const other of state.tiles) {
     if (other.id === tile.id || other.removed || other.falling) continue;
     const dy = other.y - tile.y;
-    const dx = Math.abs(other.x - tile.x);
-    // Another fruit blocks `tile` if it sits below (dy > 16) and within the downward fall corridor
-    if (dy > 16 && dx < tile.r * 1.48) {
-      blockers.push({ tile: other, dy, dist: Math.hypot(dx, dy) });
+    const dx = other.x - tile.x;
+    const absDx = Math.abs(dx);
+    const dist = Math.hypot(dx, dy);
+
+    // Another fruit blocks `tile` if it sits below (dy > 18) within the downward physical drop cone
+    if (dy > 18 && absDx < tile.r * 1.44) {
+      blockers.push({ tile: other, dy, dist });
     }
   }
   blockers.sort((a, b) => a.dy - b.dy);
@@ -785,124 +952,11 @@ function blocked(tile) {
   return findBlockingTile(tile) !== null;
 }
 
-function settleColumns(onlyPullReserve = true) {
-  // When a bottom fruit enters the funnel, pull down reserve tiles above (y < 160) so the screen stays full,
-  // or settle any fruit whose direct support was just removed.
-  const active = aliveTiles().sort((a, b) => b.targetY - a.targetY);
-  const settled = [];
-  const minDist = 40 * 1.92;
-
-  for (const tile of active) {
-    const x = tile.targetX;
-    const slopeFloorY = Math.min(736, getSlopeY(x) - 66 - (Math.abs(x - W / 2) < 90 ? 28 : 0));
-    let restY = slopeFloorY;
-
-    for (const p of settled) {
-      const dx = Math.abs(x - p.targetX);
-      if (dx < minDist) {
-        const dy = Math.sqrt(minDist * minDist - dx * dx);
-        const spacing = onlyPullReserve && tile.targetY > 160 ? dy + 14 : dy;
-        const candidateY = p.targetY - spacing;
-        if (candidateY < restY) {
-          restY = candidateY;
-        }
-      }
-    }
-    const desiredY = Math.round(restY);
-    if (desiredY > tile.targetY + 4) {
-      tile.targetY = desiredY;
-    }
-    settled.push(tile);
+function settleColumns() {
+  // Give active fruits a gentle downward wake-up impulse so upper layers immediately begin falling
+  for (const t of aliveTiles()) {
+    if (t.vy === 0) t.vy = 0.8;
   }
-}
-
-/**
- * Simulates dropping `tile` downward under gravity along the V-funnel slopes until it hits
- * another fruit below it. Returns `{ x, y, blocker, droppedDist }`.
- * Importantly, `tile.targetX` and `tile.targetY` are permanently updated to this new lower
- * resting spot—it NEVER snaps back to its old position!
- */
-function dropTileUntilBlocked(tile) {
-  const others = state.tiles.filter((o) => o.id !== tile.id && !o.removed && !o.falling);
-  const minDist = tile.r * 1.88; // physical contact distance (75.2px)
-  let curX = tile.targetX;
-  let curY = tile.targetY;
-  let hitBlocker = null;
-
-  // Step downward in 2px increments, also allowing slight lateral slide into the valley between blockers
-  for (let step = 0; step < 300; step++) {
-    let nextY = curY + 2;
-    let nextX = curX;
-
-    // Check if next position collides with any fruit below
-    let colliding = null;
-    for (const o of others) {
-      if (o.targetY <= curY + 6) continue;
-      const dx = nextX - o.targetX;
-      const dy = nextY - o.targetY;
-      const d = Math.hypot(dx, dy);
-      if (d < minDist) {
-        colliding = o;
-        break;
-      }
-    }
-
-    if (!colliding) {
-      // Can fall straight down!
-      const slopeLimit = getSlopeY(nextX) - 48;
-      if (nextY <= slopeLimit) {
-        curY = nextY;
-        continue;
-      }
-      // On the V-slope: try sliding inward toward the funnel throat (x = 360)
-      const slideDir = nextX < W / 2 ? 1 : -1;
-      nextX = curX + slideDir * 2.2;
-      nextY = curY + 1.3;
-      let slideBlocked = null;
-      for (const o of others) {
-        if (o.targetY <= curY - 4) continue;
-        if (Math.hypot(nextX - o.targetX, nextY - o.targetY) < minDist) {
-          slideBlocked = o;
-          break;
-        }
-      }
-      if (!slideBlocked && Math.abs(nextX - W / 2) > 12) {
-        curX = nextX;
-        curY = nextY;
-        continue;
-      }
-      hitBlocker = slideBlocked;
-      break;
-    } else {
-      // Hit a fruit directly below: try rolling slightly left or right down its shoulder if space exists
-      const dir = curX >= colliding.targetX ? 1 : -1;
-      const rollX = Math.max(56, Math.min(W - 56, curX + dir * 2.4));
-      const rollY = curY + 1.2;
-      let rollBlocked = false;
-      for (const o of others) {
-        if (o.targetY <= curY - 4) continue;
-        if (Math.hypot(rollX - o.targetX, rollY - o.targetY) < minDist) {
-          rollBlocked = true;
-          break;
-        }
-      }
-      if (!rollBlocked && rollY <= getSlopeY(rollX) - 48) {
-        curX = rollX;
-        curY = rollY;
-        continue;
-      }
-      hitBlocker = colliding;
-      break;
-    }
-  }
-
-  const droppedDist = Math.hypot(curX - tile.targetX, curY - tile.targetY);
-  return {
-    x: Math.round(curX),
-    y: Math.round(curY),
-    blocker: hitBlocker || findBlockingTile(tile),
-    droppedDist,
-  };
 }
 
 function startLevel(index) {
@@ -986,125 +1040,159 @@ function pickTile(tile) {
   if (blockers.length) {
     Audio.play("locked");
     Platform.vibrate("medium");
-    const startX = tile.x;
-    const startY = tile.y;
-    const dropResult = dropTileUntilBlocked(tile);
-    const blocker = dropResult.blocker || blockers[0];
+    const blocker = blockers[0];
 
-    // Permanently move tile's target position to where it physically lands against the blocker!
-    // It will fall there with real gravity (t.vy) and STAY there—never bouncing back to its old spot!
-    tile.targetX = dropResult.x;
-    tile.targetY = dropResult.y;
-    tile.vy = Math.max(tile.vy || 0, 5.5); // immediate downward drop impulse
-    tile.shake = 14;
-
-    // If it was already tightly wedged against the blocker (droppedDist < 4), give a downward press impulse
-    // that visibly jostles the blocking fruits below without flying back up
-    if (dropResult.droppedDist < 4 && blocker) {
-      const dx = blocker.x - tile.x;
-      const dy = blocker.y - tile.y;
-      const dist = Math.max(1, Math.hypot(dx, dy));
-      tile.bumpX = (dx / dist) * 10;
-      tile.bumpY = (dy / dist) * 10;
-      tile.bumpT = 10;
-    } else {
-      // Because this fruit dropped lower, any fruits above its old spot can also settle downward!
-      settleColumns(true);
+    // Apply a real physical downward/lateral nudge against the blocking fruit below
+    const dx = blocker.x - tile.x;
+    const dy = blocker.y - tile.y;
+    const dist = Math.max(1, Math.hypot(dx, dy));
+    tile.vy = Math.max(tile.vy || 0, 5.2);
+    if (Math.abs(dx) > 6 && state.level > 0) {
+      // Nudge slightly away from blocker's crown so it can roll into an adjacent pocket if space exists
+      tile.vx = (dx > 0 ? -1 : 1) * 2.6;
     }
+    tile.bumpX = (dx / dist) * 11;
+    tile.bumpY = (dy / dist) * 11;
+    tile.bumpT = 12;
+    tile.shake = 14;
+    tile.scaleX = 1.12;
+    tile.scaleY = 0.88;
 
-    // Shake & compress the blocking fruits underneath upon impact
+    // Transfer physical impact impulse to the blocking fruits underneath
     blockers.slice(0, 3).forEach((b, idx) => {
-      b.shake = Math.max(b.shake, 16 - idx * 4);
-      b.scale = 0.92 + idx * 0.02; // slight compression on impact
+      b.shake = Math.max(b.shake, 15 - idx * 4);
+      b.scaleX = 1.1 - idx * 0.02;
+      b.scaleY = 0.9 + idx * 0.02;
+      b.vy = Math.max(b.vy || 0, 3.2 - idx * 0.8);
     });
 
-    if (blocker) {
-      state.blockArcs.push({
-        x1: startX,
-        y1: startY,
-        x2: blocker.x,
-        y2: blocker.y,
-        cx: ( tile.targetX + blocker.x ) / 2,
-        cy: ( tile.targetY + blocker.y ) / 2,
-        life: 28,
-        maxLife: 28,
-      });
-    }
+    state.blockArcs.push({
+      x1: tile.x,
+      y1: tile.y,
+      x2: blocker.x,
+      y2: blocker.y,
+      cx: (tile.x + blocker.x) / 2,
+      cy: (tile.y + blocker.y) / 2,
+      life: 26,
+      maxLife: 26,
+    });
     state.texts.push({
-      x: tile.targetX,
-      y: Math.max(155, tile.targetY - 42),
-      text: dropResult.droppedDist >= 6 ? "滑落卡住!" : "被下方挡住!",
+      x: tile.x,
+      y: Math.max(155, tile.y - 42),
+      text: "被下方挡住!",
       color: "#fff5f5",
       stroke: "#a8130d",
-      life: 32,
+      life: 30,
     });
     return;
   }
 
-  // Unblocked! Launch fruit down the ice slope and into the vertical chute
+  // Unblocked! Launch fruit with real 3-phase gravity + V-slope rolling + vertical chute physics
   tile.falling = true;
   Audio.play("pick");
   Platform.vibrate("light");
   const destIdx = state.slot.length + state.falling.length;
   const dest = slotAnchor(destIdx);
-  const slopeContactY = Math.min(930, getSlopeY(tile.x) - 18);
+  const inCenterThroat = Math.abs(tile.x - W / 2) <= 46;
 
   state.falling.push({
     tile,
     kind: tile.kind,
     x: tile.x,
     y: tile.y,
-    startX: tile.x,
-    startY: tile.y,
-    midX: tile.x < W / 2 ? Math.max(250, tile.x * 0.75 + 90) : Math.min(470, tile.x * 0.75 + 90),
-    midY: slopeContactY,
+    vx: inCenterThroat ? (W / 2 - tile.x) * 0.14 : 0,
+    vy: 3.2,
+    speed: 7.5,
+    r: 35,
+    phase: inCenterThroat ? "chute" : "dropToSlope",
     tx: dest.x,
     ty: dest.y,
-    t: 0,
-    rot: 0,
-    vrot: ( tile.x < W / 2 ? 1 : -1 ) * 0.14,
+    rot: tile.rot || 0,
+    vrot: (tile.x < W / 2 ? 1 : -1) * 0.08,
+    scaleX: 0.94,
+    scaleY: 1.06,
   });
 
-  // Immediately settle column above so upper fruits slide down smoothly
+  // Wake up upper fruits so they immediately drop and roll into the newly opened space
   settleColumns();
 }
 
 function updateFalling() {
   if (!state.falling.length) return;
   let entered = false;
+
+  // Tangent unit vector of the V-slope: dx = 304, dy = 190 -> length = 358.5
+  const slopeCos = 0.848;
+  const slopeSin = 0.53;
+
   for (let i = state.falling.length - 1; i >= 0; i--) {
     const f = state.falling[i];
-    f.t += 0.085;
-    f.rot += f.vrot;
-
-    // Retarget to current slot position
     const targetIdx = Math.min(SLOT_LIMIT - 1, state.slot.length + (state.falling.length - 1 - i));
     const dest = slotAnchor(targetIdx);
     f.tx = dest.x;
     f.ty = dest.y;
 
-    if (f.t < 0.55) {
-      // Phase 1: Drop onto funnel slope and roll toward center throat (360, 960)
-      const p = f.t / 0.55;
-      const ease = p * p;
-      f.x = f.startX + (W / 2 - f.startX) * ease;
-      f.y = f.startY + (955 - f.startY) * ease;
+    // Recover elastic squash/stretch toward 1
+    f.scaleX += (1 - (f.scaleX || 1)) * 0.25;
+    f.scaleY += (1 - (f.scaleY || 1)) * 0.25;
+
+    if (f.phase === "dropToSlope") {
+      // Phase 1: Free-fall straight down under gravity until touching the V-funnel ice slope
+      f.vy = Math.min(20, f.vy + 1.45);
+      f.x += f.vx;
+      f.y += f.vy;
+      f.rot += f.vrot * 0.6;
+
+      const slopeSurfaceY = getSlopeY(f.x) - f.r * 0.92;
+      if (Math.abs(f.x - W / 2) <= 46) {
+        f.phase = "chute";
+        f.speed = Math.max(9, f.vy);
+      } else if (f.y >= slopeSurfaceY) {
+        f.y = slopeSurfaceY;
+        f.phase = "slideSlope";
+        // Convert downward impact momentum into tangential rolling speed along the V-slope
+        f.speed = Math.max(8.5, f.vy * 0.82);
+        f.scaleX = 1.12;
+        f.scaleY = 0.88;
+      }
+    } else if (f.phase === "slideSlope") {
+      // Phase 2: Roll smoothly along the V-funnel ice slope toward the center throat (x = 360)
+      const dir = f.x < W / 2 ? 1 : -1;
+      f.speed = Math.min(22, f.speed + 1.05); // gravity acceleration along the 32° ice slope
+      f.x += dir * f.speed * slopeCos;
+      // Keep fruit center tangent to the ice slope surface
+      f.y = getSlopeY(f.x) - f.r * 0.92;
+      // Realistic rolling angular velocity (dTheta = ds / r)
+      f.rot += (dir * f.speed) / f.r;
+
+      if ((dir === 1 && f.x >= 322) || (dir === -1 && f.x <= 398)) {
+        f.phase = "chute";
+        f.vy = Math.max(10.5, f.speed * 0.78);
+        f.vrot = dir * 0.16;
+      }
     } else {
-      // Phase 2: Plunge straight down the vertical chute into slot
-      const p = Math.min(1, (f.t - 0.55) / 0.45);
-      const ease = 1 - Math.pow(1 - p, 2);
-      f.x = W / 2;
-      f.y = 955 + (f.ty - 955) * ease;
-    }
+      // Phase 3: Curve smoothly into the vertical chute (x = 360) and accelerate into the target crate
+      f.x += (W / 2 - f.x) * 0.36;
+      f.vy = Math.min(24, (f.vy || 10) + 1.55);
+      f.y += f.vy;
+      f.rot += f.vrot * 0.75;
+      // Subtle vertical stretch at high fall speed
+      if (f.vy > 14 && f.y < f.ty - 30) {
+        f.scaleX = 0.93;
+        f.scaleY = 1.07;
+      }
 
-    if (f.t >= 1) {
-      f.tile.removed = true;
-      f.tile.falling = false;
-      state.falling.splice(i, 1);
+      if (f.y >= f.ty) {
+        f.y = f.ty;
+        f.tile.removed = true;
+        f.tile.falling = false;
+        state.falling.splice(i, 1);
 
-      // Strictly stack on top of the vertical chute (no magic queue-jumping)
-      state.slot.push(f.kind);
-      entered = true;
+        state.slot.push(f.kind);
+        state.slotBounce = state.slotBounce || [];
+        state.slotBounce[state.slot.length - 1] = 1;
+        entered = true;
+      }
     }
   }
   if (entered) resolveSlot();
@@ -1244,7 +1332,7 @@ function returnSlotFruitsToBoard(count) {
   taken.forEach((kind, i) => {
     const c = (i * 2 + 1) % cols;
     const x = colMinX + c * colStep;
-    const y = 700 - i * 32;
+    const y = 640 - i * 36;
     state.tiles.push({
       id: state.tiles.length + i + 1000,
       kind,
@@ -1254,15 +1342,20 @@ function returnSlotFruitsToBoard(count) {
       y,
       targetX: x,
       targetY: y,
-      vx: 0,
-      vy: 0,
-      r: 42,
+      vx: (i % 2 === 0 ? -1 : 1) * 2.5,
+      vy: -4,
+      rot: 0,
+      r: 40,
+      frozen: 0,
       removed: false,
       falling: false,
       shake: 10,
       bumpX: 0,
       bumpY: 0,
+      bumpT: 0,
       scale: 1.15,
+      scaleX: 1.15,
+      scaleY: 0.88,
     });
   });
 }
@@ -1345,16 +1438,16 @@ function useShake() {
     const colStep = (colMaxX - colMinX) / (cols - 1);
 
     let crackedCount = 0;
-    list.forEach((t) => {
+    list.forEach((t, idx) => {
       if (t.frozen > 0) {
         t.frozen = 0;
         crackedCount++;
       }
       t.shake = 20;
-      t.vy = -8 - Math.random() * 6;
-      const newCol = Math.max(0, Math.min(cols - 1, t.col + (Math.random() < 0.5 ? -1 : 1)));
-      t.col = newCol;
-      t.targetX = colMinX + newCol * colStep + (Math.random() - 0.5) * 22;
+      t.vy = -8 - Math.random() * 5.5;
+      t.vx = ((idx % 2 === 0 ? 1 : -1) * (3.5 + Math.random() * 4));
+      t.scaleX = 1.14;
+      t.scaleY = 0.86;
     });
     settleColumns();
     state.texts.push({
@@ -1930,19 +2023,20 @@ function drawWovenBasket() {
   ctx.restore();
 }
 
-function drawFruit(kind, x, y, r, dimmed, shakeOffset = 0, scale = 1, rot = 0) {
+function drawFruit(kind, x, y, r, dimmed, shakeOffset = 0, scale = 1, rot = 0, scaleX = 1, scaleY = 1) {
   const f = sprites[kind % sprites.length];
   const size = r * 2.38 * scale;
   ctx.save();
   ctx.translate(x + shakeOffset, y);
-  if (rot) ctx.rotate(rot);
+  if (scaleX !== 1 || scaleY !== 1) ctx.scale(scaleX, scaleY);
 
-  // Soft contact shadow under each fruit for 3D depth
+  // Soft contact shadow under each fruit for 3D depth (stays downward in world space)
   ctx.fillStyle = "rgba(16, 58, 96, 0.22)";
   ctx.beginPath();
   ctx.ellipse(2, r * 0.26, r * 0.86 * scale, r * 0.72 * scale, 0, 0, Math.PI * 2);
   ctx.fill();
 
+  if (rot) ctx.rotate(rot);
   const source = f.image && (f.ready || (f.image.dataset && f.image.dataset.ready === "1")) ? f.image : f.canvas;
   ctx.drawImage(source, -size / 2, -size / 2, size, size);
   ctx.restore();
@@ -1985,9 +2079,12 @@ function drawIceShell(x, y, r) {
 }
 
 function drawBoard() {
-  // Update spring physics for tiles
   const shakeX = state.boardShake > 0 ? Math.sin(state.boardShake * 1.7) * 5 : 0;
   if (state.boardShake > 0) state.boardShake--;
+
+  // Advance continuous 2D circle physics for all active waiting fruits on the board
+  const activeList = aliveTiles();
+  stepPilePhysics(activeList, state.level, false);
 
   // Clip fruit pile cleanly to the upper ice field (y >= 148) so reserve rows wait unseen above header
   ctx.save();
@@ -1995,32 +2092,24 @@ function drawBoard() {
   ctx.rect(0, 148, W, 830);
   ctx.clip();
 
-  const allActive = aliveTiles().sort((a, b) => a.y - b.y);
+  // Render top-to-bottom so lower foreground fruits naturally overlap the bottom edge of upper fruits
+  const allActive = activeList.slice().sort((a, b) => a.y - b.y);
   for (const t of allActive) {
-    t.x += (t.targetX - t.x) * 0.2;
-    if (Math.abs(t.targetY - t.y) > 0.5 || Math.abs(t.vy) > 0.1) {
-      t.vy = (t.vy || 0) + 1.25;
-      t.y += t.vy;
-      if (t.y >= t.targetY) {
-        t.y = t.targetY;
-        t.vy = -t.vy * 0.24; // crisp elastic bounce when landing
-        if (Math.abs(t.vy) < 1.2) t.vy = 0;
-      }
-    }
-
     // Spring-back decay for blocked lunge (bumpX / bumpY)
     if (t.bumpT > 0) {
       t.bumpT--;
-      const phase = Math.sin((t.bumpT / 18) * Math.PI);
+      const phase = Math.sin((t.bumpT / 12) * Math.PI);
       t.renderBumpX = t.bumpX * phase;
       t.renderBumpY = t.bumpY * phase;
     } else {
-      t.bumpX *= 0.72;
-      t.bumpY *= 0.72;
+      t.bumpX *= 0.7;
+      t.bumpY *= 0.7;
       t.renderBumpX = t.bumpX;
       t.renderBumpY = t.bumpY;
     }
-    t.scale += (1 - t.scale) * 0.22;
+    t.scale += (1 - (t.scale || 1)) * 0.22;
+    t.scaleX = (t.scaleX || 1) + (1 - (t.scaleX || 1)) * 0.24;
+    t.scaleY = (t.scaleY || 1) + (1 - (t.scaleY || 1)) * 0.24;
 
     const shake = t.shake > 0 ? Math.sin(t.shake * 1.9) * 6.5 : 0;
     if (t.shake > 0) t.shake--;
@@ -2034,7 +2123,10 @@ function drawBoard() {
       t.r,
       false,
       shake,
-      t.scale
+      t.scale,
+      t.rot || 0,
+      t.scaleX,
+      t.scaleY
     );
     if (t.frozen > 0) {
       drawIceShell(fx + shake, fy, t.r * t.scale);
@@ -2090,13 +2182,23 @@ function drawBoard() {
 
   // Draw falling fruits sliding down the ice slope into the chute
   for (const f of state.falling) {
-    drawFruit(f.kind, f.x, f.y, 35, false, 0, 1, f.rot);
+    drawFruit(f.kind, f.x, f.y, f.r || 35, false, 0, 1, f.rot, f.scaleX || 1, f.scaleY || 1);
   }
 
-  // Draw fruits stacked inside the 4 wooden crates (1 fruit squarely inside each crate)
+  // Draw fruits stacked inside the 4 wooden crates (with elastic landing bounce)
+  state.slotBounce = state.slotBounce || [];
   state.slot.forEach((kind, i) => {
     const p = slotAnchor(i);
-    drawFruit(kind, p.x, p.y, 27, false);
+    const b = state.slotBounce[i] || 0;
+    let sx = 1;
+    let sy = 1;
+    if (b > 0.01) {
+      const wave = Math.sin(b * Math.PI);
+      sx = 1 + wave * 0.16;
+      sy = 1 - wave * 0.14;
+      state.slotBounce[i] = b * 0.72;
+    }
+    drawFruit(kind, p.x, p.y, 27, false, 0, 1, 0, sx, sy);
   });
 
   // Draw the woven basket in front of the bottom slot fruit
