@@ -585,7 +585,7 @@ const state = {
   boardShake: 0,
   comboFlash: 0,
   pileSettling: 0,
-  maxVisibleRow: 4,
+  maxVisibleRow: 6,
   running: false,
   modal: null,
   homeMenu: null,
@@ -771,11 +771,10 @@ function buildPileLayout(levelIndex) {
     tiles.push(t);
   }
 
-  // Only release the first 5 rows (row 0..4, ~35 fruits) onto the screen initially!
-  // Higher reserve rows (row >= 5) wait unseen above the top header and drop down row-by-row
-  // as each bottom row is cleared, leaving airy sky space at the top and letting the player
-  // clearly watch the whole pile cascade down one layer at a time!
-  state.maxVisibleRow = 4;
+  // Release the first 7 rows (row 0..6, ~49 fruits) onto the screen initially:
+  // fills the board richly up to y ≈ 215 while still leaving a clean ~70px breathing gap
+  // below the top header so every row-clear cascade is clearly visible from top to bottom!
+  state.maxVisibleRow = 6;
   const initialScreenTiles = tiles.filter((t) => t.row <= state.maxVisibleRow);
   solvePileEquilibrium(initialScreenTiles, levelIndex);
   for (const t of tiles) {
@@ -1117,12 +1116,12 @@ function settleColumns(forceAll = false) {
     return;
   }
 
-  // Release reserve rows until we restore ~5 rows on screen (<= 35 fruits) and have a playable pair
+  // Release reserve rows until we restore ~7 rows on screen (~49 fruits) and have a playable pair
   let addedRows = 0;
   while (
     addedRows < 2 &&
     active.some((t) => t.row > state.maxVisibleRow) &&
-    (addedRows === 0 || !hasUnblockedPairOnScreen() || active.filter((t) => t.row <= state.maxVisibleRow).length < cols * 4)
+    (addedRows === 0 || !hasUnblockedPairOnScreen() || active.filter((t) => t.row <= state.maxVisibleRow).length < cols * 6)
   ) {
     state.maxVisibleRow++;
     addedRows++;
