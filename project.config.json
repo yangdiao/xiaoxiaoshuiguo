@@ -38,6 +38,11 @@
         "type": "file",
         "value": "PUBLISH.md"
       }
+      ,
+      {
+        "type": "file",
+        "value": "ART_ASSETS.md"
+      }
     ],
     "include": []
   },

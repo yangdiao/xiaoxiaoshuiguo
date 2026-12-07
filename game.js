@@ -216,11 +216,46 @@ if (typeof document !== "undefined" && typeof document.getElementById === "funct
 const sprites = buildFruitSprites();
 const images = {};
 
-function imgReady(name) {
-  const img = images[name];
-  return img && img.ready ? img : null;
+function loadOptionalImages() {
+  const keys = [
+    "bg_ice_valley",
+    "chute_crate",
+    "woven_basket",
+    "ice_shell",
+    "logo_title",
+    "modal_ribbon",
+    "icon_dynamite",
+    "icon_shake",
+    "icon_shuffle",
+    "icon_coin",
+    "icon_star",
+  ];
+  const api = Platform.api;
+  keys.forEach((name) => {
+    let img = null;
+    if (api && typeof api.createImage === "function") {
+      img = api.createImage();
+    } else if (typeof Image !== "undefined") {
+      img = new Image();
+    }
+    if (!img) return;
+    const entry = { img, ready: false };
+    images[name] = entry;
+    img.onload = () => {
+      entry.ready = true;
+    };
+    img.onerror = () => {
+      entry.ready = false;
+    };
+    img.src = "assets/images/" + name + ".png";
+  });
 }
+loadOptionalImages();
 
+function imgReady(name) {
+  const entry = images[name];
+  return entry && entry.ready ? entry.img : null;
+}
 function loadSave() {
   const raw = Platform.getStorage(SAVE_KEY);
   if (raw && typeof raw.unlocked === "number") {
@@ -566,6 +601,14 @@ const SNOWFLAKES = [
   { x: 245, y: 1015, r: 22, rot: 0.1 },
   { x: 470, y: 1040, r: 24, rot: -0.4 },
 ];
+const AMBIENT_SNOW = Array.from({ length: 22 }, (_, i) => ({
+  x: (i * 137) % W,
+  y: (i * 89) % 920,
+  r: 2.2 + (i % 4) * 1.1,
+  vy: 0.45 + (i % 3) * 0.22,
+  phase: i * 0.7,
+}));
+
 const state = {
   level: save.level,
   coins: save.coins,
@@ -579,12 +622,16 @@ const state = {
   tiles: [],
   slot: [],
   falling: [],
+  mergingPairs: [],
+  shockwaves: [],
+  confetti: [],
   sparks: [],
   stains: [],
   texts: [],
   blockArcs: [],
   boardShake: 0,
   comboFlash: 0,
+  comboBanner: null,
   pileSettling: 0,
   maxVisibleRow: 6,
   lastFrameAt: 0,
@@ -1333,9 +1380,13 @@ function startLevel(index) {
   state.tiles = buildPileLayout(state.level);
   state.slot = [];
   state.falling = [];
+  state.mergingPairs = [];
+  state.shockwaves = [];
+  state.confetti = [];
   state.sparks = [];
   state.texts = [];
   state.blockArcs = [];
+  state.comboBanner = null;
   state.boardShake = 0;
   state.pileSettling = 36;
   state.running = true;
@@ -1638,10 +1689,40 @@ function resolveSlot() {
 
     const burstX = W / 2;
     const burstY = (p1.y + p2.y) / 2;
+    const theme = FRUIT_JUICE_COLORS[clearedKind % FRUIT_JUICE_COLORS.length] || FRUIT_JUICE_COLORS[0];
+
+    // 1. Add pair-merge collision animation (2 fruits magnet-snap together, flash white-gold, then burst!)
+    state.mergingPairs.push({
+      kind: clearedKind,
+      x: burstX,
+      y1: p1.y,
+      y2: p2.y,
+      midY: burstY,
+      t: 0,
+      maxT: 11,
+      color: theme.main,
+    });
+
+    // 2. Add expanding shockwave ring + juice sparks
+    state.shockwaves.push({
+      x: burstX,
+      y: burstY,
+      r: 16,
+      maxR: 135 + Math.min(60, state.combo * 14),
+      color: state.combo >= 2 ? "#ffe84d" : theme.light,
+      lineWidth: 9,
+      life: 20,
+      maxLife: 20,
+    });
     spawnSparks(burstX, burstY, clearedKind);
     state.boardShake = Math.min(18, 6 + state.combo * 2);
     if (state.combo >= 2) {
       state.comboFlash = 28;
+      state.comboBanner = {
+        combo: state.combo,
+        life: 44,
+        maxLife: 44,
+      };
       Platform.vibrate("medium");
     }
 
@@ -1650,7 +1731,18 @@ function resolveSlot() {
       .filter((t) => t.frozen > 0)
       .sort((a, b) => b.y - a.y);
     if (frozenOnScreen.length > 0) {
-      shatterIceShell(frozenOnScreen[0]);
+      const fz = frozenOnScreen[0];
+      state.shockwaves.push({
+        x: fz.x,
+        y: fz.y,
+        r: 12,
+        maxR: 92,
+        color: "#7ce8ff",
+        lineWidth: 6,
+        life: 16,
+        maxLife: 16,
+      });
+      shatterIceShell(fz);
     }
     const fruitName = FRUITS[clearedKind % FRUITS.length].name;
     state.texts.push({
@@ -1693,22 +1785,22 @@ function resolveSlot() {
       writeSave();
       Audio.play("win");
       Platform.vibrate("heavy");
-      const starText = "★".repeat(stars) + "☆".repeat(3 - stars);
+      spawnVictoryConfetti();
       const beatPct = Math.min(99, Math.max(72, Math.round(99 - (elapsedSec / par) * 8)));
       setTimeout(() => {
         showOverlay(
-          `第${clearedLevel + 1}关过关  ${starText}`,
-          `用时 ${elapsedSec.toFixed(1)} 秒 · 击败全国 ${beatPct}% 玩家！\n过关奖励 +${bonus} 金币（当前金币：${state.coins}）`,
+          `第 ${clearedLevel + 1} 关通关！`,
+          `用时 ${elapsedSec.toFixed(1)} 秒 · 击败全国 ${beatPct}% 玩家！\n通关星级奖励 +${bonus} 金币（当前金币：${state.coins}）`,
           [
             { label: "炫耀战绩", style: "secondary", action: () => shareVictory(clearedLevel + 1, elapsedSec, beatPct, nextLevel) },
-            { label: "水果图鉴", style: "secondary", action: openFruitBook },
+            { label: "鲜果图鉴", style: "secondary", action: openFruitBook },
             { label: "返回主页", action: openHomeScreen },
             { label: "下一关", action: () => startLevel(nextLevel) },
-          ]
+          ],
+          { kind: "victory", stars, createdAt: nowMs() }
         );
-      }, 260);
+      }, 280);
     }
-    return;
   }
 
   if (state.slot.length >= SLOT_LIMIT && state.falling.length === 0) {
@@ -1809,6 +1901,16 @@ function useEliminate() {
       if (state.slot[i] === targetKind) {
         const p = slotAnchor(i);
         spawnSparks(p.x, p.y, targetKind);
+        state.shockwaves.push({
+          x: p.x,
+          y: p.y,
+          r: 14,
+          maxR: 130,
+          color: "#ff6830",
+          lineWidth: 9,
+          life: 20,
+          maxLife: 20,
+        });
         state.slot.splice(i, 1);
         need--;
       }
@@ -1823,9 +1925,20 @@ function useEliminate() {
       if (need <= 0) break;
       t.removed = true;
       spawnSparks(t.x, t.y, t.kind);
+      state.shockwaves.push({
+        x: t.x,
+        y: t.y,
+        r: 14,
+        maxR: 130,
+        color: "#ff6830",
+        lineWidth: 9,
+        life: 20,
+        maxLife: 20,
+      });
       need--;
     }
 
+    state.boardShake = 16;
     state.cleared += CLEAR_COUNT - need;
     settleColumns(true);
     state.texts.push({
@@ -1837,7 +1950,6 @@ function useEliminate() {
       life: 42,
     });
     Audio.play("clear");
-
     // Check if removing a slot fruit caused two remaining slot fruits to touch & chain-clear, or won the level!
     resolveSlot();
   });
@@ -1858,7 +1970,7 @@ function useShake() {
     let crackedCount = 0;
     list.forEach((t, idx) => {
       if (t.frozen > 0) {
-        t.frozen = 0;
+        shatterIceShell(t);
         crackedCount++;
       }
       t.shake = 20;
@@ -1867,11 +1979,24 @@ function useShake() {
       t.scaleX = 1.14;
       t.scaleY = 0.86;
     });
+    // Full-board sonic ice shockwave rings!
+    [0, 1].forEach((ringIdx) => {
+      state.shockwaves.push({
+        x: W / 2,
+        y: 520,
+        r: 24 + ringIdx * 40,
+        maxR: 340,
+        color: "#7ce8ff",
+        lineWidth: 10 - ringIdx * 3,
+        life: 24,
+        maxLife: 24,
+      });
+    });
     settleColumns(true);
     state.texts.push({
       x: W / 2,
       y: 520,
-      text: crackedCount > 0 ? `震动碎冰 x${crackedCount}!` : "震动松动!",
+      text: crackedCount > 0 ? `震动破冰 x${crackedCount}!` : "震动松动!",
       color: "#fffef0",
       stroke: "#235c0b",
       life: 38,
@@ -1919,16 +2044,32 @@ function useShuffle() {
       }
     }
 
+    // Swirl animation: pull visible fruits slightly toward board center so they spring out to their new kinds!
     list.forEach((t, i) => {
       t.kind = kinds[i];
       t.physR = getFruitPhysR(t.kind);
-      t.scale = 1.24;
-      t.shake = 10;
+      if (t.row <= state.maxVisibleRow) {
+        t.x = t.targetX + (W / 2 - t.targetX) * 0.28;
+        t.y = t.targetY + (520 - t.targetY) * 0.28;
+      }
+      t.scale = 1.26;
+      t.shake = 12;
+    });
+    state.pileSettling = 32;
+    state.shockwaves.push({
+      x: W / 2,
+      y: 520,
+      r: 20,
+      maxR: 280,
+      color: "#ffe14d",
+      lineWidth: 8,
+      life: 22,
+      maxLife: 22,
     });
     state.texts.push({
       x: W / 2,
       y: 520,
-      text: "整理完毕!",
+      text: "整理重排!",
       color: "#fffef0",
       stroke: "#235c0b",
       life: 38,
@@ -1967,6 +2108,24 @@ function spawnSparks(x, y, kind = 0) {
       rot: Math.random() * Math.PI * 2,
       vrot: (Math.random() - 0.5) * 0.25,
       life: 30 + Math.floor(Math.random() * 14),
+    });
+  }
+}
+
+function spawnVictoryConfetti() {
+  const colors = ["#ff3b4a", "#ffe135", "#58d62b", "#36a9ff", "#ff8c14", "#f22c8a"];
+  for (let i = 0; i < 64; i++) {
+    state.confetti.push({
+      x: W * (0.1 + Math.random() * 0.8),
+      y: 120 + Math.random() * 240,
+      vx: (Math.random() - 0.5) * 9,
+      vy: -6 - Math.random() * 7,
+      w: 10 + Math.random() * 8,
+      h: 6 + Math.random() * 5,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 0.28,
+      color: colors[i % colors.length],
+      life: 95 + Math.floor(Math.random() * 45),
     });
   }
 }
@@ -2048,31 +2207,26 @@ function openFruitBook() {
   let unlockedKinds = 0;
   let claimableKind = -1;
 
-  const summaryParts = [];
   for (let i = 0; i < totalKinds; i++) {
     const count = save.fruitStats[i] || 0;
     if (count > 0) unlockedKinds++;
     if (count >= 6 && !save.claimedFruits[i] && claimableKind === -1) {
       claimableKind = i;
     }
-    summaryParts.push(`${FRUITS[i].name}:${count}`);
   }
-
-  const line1 = summaryParts.slice(0, 5).join("  ");
-  const line2 = summaryParts.slice(5, 10).join("  ");
-  const line3 = summaryParts.slice(10, 14).join("  ");
 
   const actions = [];
   if (claimableKind !== -1) {
     const fname = FRUITS[claimableKind].name;
     actions.push({
-      label: `领${fname}图鉴+60币`,
+      label: `领${fname}+60币`,
       action: () => {
         save.claimedFruits[claimableKind] = true;
         state.coins += 60;
         save.coins = state.coins;
         writeSave();
         Audio.play("win");
+        Platform.vibrate("medium");
         openFruitBook();
       },
     });
@@ -2084,13 +2238,17 @@ function openFruitBook() {
   });
   actions.push({
     label: "继续闯关",
-    action: () => { hideOverlay(); state.running = true; },
+    action: () => {
+      hideOverlay();
+      state.running = true;
+    },
   });
 
   showOverlay(
     `鲜果图鉴 (${unlockedKinds}/${totalKinds})`,
-    `每累计消除满 6 颗同款水果即可领取 60 金币图鉴大奖！\n${line1}\n${line2}\n${line3}`,
-    actions
+    "累计消除满 6 颗同款鲜果，即可点亮金卡领取 +60 金币大奖！",
+    actions,
+    { kind: "fruitBook" }
   );
 }
 
@@ -2184,15 +2342,16 @@ function openMap() {
     style: "secondary",
     action: () => { state.running = true; hideOverlay(); },
   });
-  showOverlay("选择关卡", `已解锁 ${save.unlocked} / ${LEVELS.length} 关（第1关教学 · 第2关174果挑战）`, actions);
+  showOverlay("选择关卡", `已解锁 ${save.unlocked} / ${LEVELS.length} 关（第1关教学 · 逐关递增挑战）`, actions);
 }
 
-function showOverlay(title, text, actions) {
+function showOverlay(title, text, actions, extra = null) {
   state.modal = {
     title,
     text,
     actions: actions || [],
     hitBoxes: [],
+    extra,
   };
 }
 
@@ -2245,73 +2404,121 @@ function drawSnowflake(x, y, r, rot) {
   ctx.restore();
 }
 
+function drawStarShape(cx, cy, outerR, innerR, fillStyle, strokeStyle, lineWidth = 4) {
+  const starImg = imgReady("icon_star");
+  if (starImg) {
+    const sz = outerR * 2.15;
+    ctx.drawImage(starImg, cx - sz / 2, cy - sz / 2, sz, sz);
+    return;
+  }
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const r = i % 2 === 0 ? outerR : innerR;
+    const x = Math.cos(a) * r;
+    const y = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = fillStyle;
+  ctx.fill();
+  if (strokeStyle) {
+    ctx.lineWidth = lineWidth;
+    ctx.strokeStyle = strokeStyle;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawScene() {
-  // 1. Upper Ice Field Background (matching reference-level2.jpg sky-ice gradient)
-  const sky = ctx.createLinearGradient(0, 0, 0, 980);
-  sky.addColorStop(0, "#7ec6f6");
-  sky.addColorStop(0.5, "#9fe6f9");
-  sky.addColorStop(1, "#8ddcf2");
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, W, H);
+  const bgImg = imgReady("bg_ice_valley");
+  if (bgImg) {
+    ctx.drawImage(bgImg, 0, 0, W, H);
+  } else {
+    // 1. Upper Ice Field Background (matching reference-level2.jpg sky-ice gradient)
+    const sky = ctx.createLinearGradient(0, 0, 0, 980);
+    sky.addColorStop(0, "#7ec6f6");
+    sky.addColorStop(0.5, "#9fe6f9");
+    sky.addColorStop(1, "#8ddcf2");
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, W, H);
 
-  // Subtle diagonal ice sheen polygons on upper field
-  ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
-  ctx.beginPath();
-  ctx.moveTo(0, 560);
-  ctx.lineTo(W, 340);
-  ctx.lineTo(W, 520);
-  ctx.lineTo(0, 740);
-  ctx.closePath();
-  ctx.fill();
+    // Subtle diagonal ice sheen polygons on upper field
+    ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+    ctx.beginPath();
+    ctx.moveTo(0, 560);
+    ctx.lineTo(W, 340);
+    ctx.lineTo(W, 520);
+    ctx.lineTo(0, 740);
+    ctx.closePath();
+    ctx.fill();
 
-  ctx.fillStyle = "rgba(110, 198, 232, 0.22)";
-  ctx.beginPath();
-  ctx.moveTo(180, 760);
-  ctx.lineTo(W, 590);
-  ctx.lineTo(W, 820);
-  ctx.lineTo(180, 920);
-  ctx.closePath();
-  ctx.fill();
+    ctx.fillStyle = "rgba(110, 198, 232, 0.22)";
+    ctx.beginPath();
+    ctx.moveTo(180, 760);
+    ctx.lineTo(W, 590);
+    ctx.lineTo(W, 820);
+    ctx.lineTo(180, 920);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Gentle falling ambient snow particles across the upper ice sky
+  const dt = state.dt || 1;
+  const now = nowMs();
+  ctx.save();
+  ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
+  for (let i = 0; i < AMBIENT_SNOW.length; i++) {
+    const sp = AMBIENT_SNOW[i];
+    sp.y += sp.vy * dt;
+    sp.x += Math.sin(now * 0.0015 + sp.phase) * 0.35 * dt;
+    if (sp.y > 920) sp.y = 140;
+    if (sp.x < 0) sp.x += W;
+    if (sp.x > W) sp.x -= W;
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
 
   // 2. Lower Ice Wall Left & Right of the V-Funnel and Vertical Chute
-  // Left wall polygon: (0, 772) -> (288, 952) -> (304, 976) -> (304, 1280) -> (0, 1280)
-  // Right wall polygon: (720, 772) -> (432, 952) -> (416, 976) -> (416, 1280) -> (720, 1280)
   ctx.save();
 
-  // Draw Left Ice Cliff
-  const wallGrad = ctx.createLinearGradient(0, 780, 0, H);
-  wallGrad.addColorStop(0, "#75ace4");
-  wallGrad.addColorStop(0.3, "#679fdc");
-  wallGrad.addColorStop(1, "#5c94d4");
+  if (!bgImg) {
+    const wallGrad = ctx.createLinearGradient(0, 780, 0, H);
+    wallGrad.addColorStop(0, "#75ace4");
+    wallGrad.addColorStop(0.3, "#679fdc");
+    wallGrad.addColorStop(1, "#5c94d4");
 
-  ctx.fillStyle = wallGrad;
-  ctx.beginPath();
-  ctx.moveTo(-10, 766);
-  ctx.lineTo(290, 954);
-  ctx.quadraticCurveTo(306, 965, 306, 986);
-  ctx.lineTo(306, H + 10);
-  ctx.lineTo(-10, H + 10);
-  ctx.closePath();
-  ctx.fill();
+    ctx.fillStyle = wallGrad;
+    ctx.beginPath();
+    ctx.moveTo(-10, 766);
+    ctx.lineTo(290, 954);
+    ctx.quadraticCurveTo(306, 965, 306, 986);
+    ctx.lineTo(306, H + 10);
+    ctx.lineTo(-10, H + 10);
+    ctx.closePath();
+    ctx.fill();
 
-  // Draw Right Ice Cliff
-  ctx.beginPath();
-  ctx.moveTo(W + 10, 766);
-  ctx.lineTo(430, 954);
-  ctx.quadraticCurveTo(414, 965, 414, 986);
-  ctx.lineTo(414, H + 10);
-  ctx.lineTo(W + 10, H + 10);
-  ctx.closePath();
-  ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(W + 10, 766);
+    ctx.lineTo(430, 954);
+    ctx.quadraticCurveTo(414, 965, 414, 986);
+    ctx.lineTo(414, H + 10);
+    ctx.lineTo(W + 10, H + 10);
+    ctx.closePath();
+    ctx.fill();
 
-  // Snowflakes & facet patches on lower blue walls
-  SNOWFLAKES.forEach((s) => drawSnowflake(s.x, s.y, s.r, s.rot));
+    SNOWFLAKES.forEach((s) => drawSnowflake(s.x, s.y, s.r, s.rot));
+  }
 
   // Thick glossy cyan-white ice ledge along the V-slopes and vertical chute walls
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
-  // White/cyan inner rim highlight band
   ctx.strokeStyle = "#b8f6ff";
   ctx.lineWidth = 22;
   ctx.beginPath();
@@ -2328,7 +2535,6 @@ function drawScene() {
   ctx.lineTo(418, 1218);
   ctx.stroke();
 
-  // Deep navy outer contour line along the funnel (exact match to reference-level2.jpg)
   ctx.strokeStyle = "#1d4294";
   ctx.lineWidth = 6.5;
   ctx.beginPath();
@@ -2345,13 +2551,12 @@ function drawScene() {
   ctx.lineTo(413, 1218);
   ctx.stroke();
 
-  // 3. Center Vertical 7-Slot Wooden Crate Column + Translucent Ice Backing
+  // 3. Center Vertical Wooden Crate Column + Translucent Ice Backing
   const chuteX = 310;
   const chuteY = 908;
   const chuteW = 100;
   const chuteH = 294;
 
-  // Translucent cyan chute interior
   const chuteGrad = ctx.createLinearGradient(chuteX, chuteY, chuteX + chuteW, chuteY);
   chuteGrad.addColorStop(0, "rgba(165, 236, 252, 0.78)");
   chuteGrad.addColorStop(0.5, "rgba(210, 248, 255, 0.88)");
@@ -2361,14 +2566,26 @@ function drawScene() {
   ctx.fill();
 
   // 4 Wooden crates stacked in the lower chute (1 crate = 1 fruit slot, SLOT_LIMIT = 4)
-  const dangerPulse = state.slot.length >= SLOT_LIMIT - 1 ? 0.5 + 0.5 * Math.sin(nowMs() * 0.012) : 0;
+  const dangerPulse = state.slot.length >= SLOT_LIMIT - 1 ? 0.5 + 0.5 * Math.sin(now * 0.012) : 0;
+  const crateImg = imgReady("chute_crate");
+
   for (let i = 0; i < SLOT_LIMIT; i++) {
     const boxH = 46;
     const boxY = 1162 - i * 50 - boxH / 2;
     const boxX = 316;
     const boxW = 88;
 
-    // Warm tan wooden crate frame
+    if (crateImg) {
+      ctx.drawImage(crateImg, boxX - 4, boxY - 2, boxW + 8, boxH + 4);
+      if (i === SLOT_LIMIT - 1 && dangerPulse > 0) {
+        ctx.strokeStyle = `rgba(255, 42, 32, ${0.55 + dangerPulse * 0.45})`;
+        ctx.lineWidth = 4;
+        roundRect(ctx, boxX, boxY, boxW, boxH, 6);
+        ctx.stroke();
+      }
+      continue;
+    }
+
     const woodGrad = ctx.createLinearGradient(boxX, boxY, boxX, boxY + boxH);
     woodGrad.addColorStop(0, "#e5b887");
     woodGrad.addColorStop(1, "#c48d56");
@@ -2379,7 +2596,6 @@ function drawScene() {
     ctx.fill();
     ctx.stroke();
 
-    // Inner recessed wood panel + diagonal X braces
     ctx.fillStyle = i === SLOT_LIMIT - 1 && dangerPulse > 0 ? `rgba(255, 210, 205, ${0.65 + dangerPulse * 0.3})` : "#f2cfa6";
     roundRect(ctx, boxX + 6, boxY + 5, boxW - 12, boxH - 10, 3);
     ctx.fill();
@@ -2394,7 +2610,6 @@ function drawScene() {
     ctx.stroke();
   }
 
-  // If 3/4 crates are occupied, display pulsing warning label above the chute
   if (dangerPulse > 0 && state.running) {
     ctx.save();
     ctx.globalAlpha = 0.65 + dangerPulse * 0.35;
@@ -2414,15 +2629,18 @@ function drawScene() {
 }
 
 function drawWovenBasket() {
-  // Reddish-brown woven basket at bottom of the vertical chute (x=360, y=1212)
-  // Drawn AFTER slot fruits so the basket rim naturally cradles the bottom fruit!
   const bx = 304;
   const by = 1188;
   const bw = 112;
   const bh = 58;
 
+  const basketImg = imgReady("woven_basket");
+  if (basketImg) {
+    ctx.drawImage(basketImg, bx - 8, by - 10, bw + 16, bh + 16);
+    return;
+  }
+
   ctx.save();
-  // Basket body trapezoid with rounded bottom
   ctx.beginPath();
   ctx.moveTo(bx + 4, by);
   ctx.lineTo(bx + bw - 4, by);
@@ -2441,7 +2659,6 @@ function drawWovenBasket() {
   ctx.strokeStyle = "#3d1210";
   ctx.stroke();
 
-  // Woven criss-cross texture inside basket
   ctx.save();
   ctx.clip();
   ctx.strokeStyle = "rgba(214, 108, 98, 0.55)";
@@ -2456,7 +2673,6 @@ function drawWovenBasket() {
   }
   ctx.restore();
 
-  // Thick braided top rim of the basket
   ctx.beginPath();
   ctx.roundRect(bx - 2, by - 6, bw + 4, 15, 7.5);
   const rimGrad = ctx.createLinearGradient(bx, by - 6, bx, by + 9);
@@ -2478,7 +2694,6 @@ function drawFruit(kind, x, y, r, dimmed, shakeOffset = 0, scale = 1, rot = 0, s
   ctx.translate(x + shakeOffset, y);
   if (scaleX !== 1 || scaleY !== 1) ctx.scale(scaleX, scaleY);
 
-  // Soft contact shadow under each fruit for 3D depth (stays downward in world space)
   ctx.fillStyle = "rgba(16, 58, 96, 0.22)";
   ctx.beginPath();
   ctx.ellipse(2, r * 0.26, r * 0.86 * scale, r * 0.72 * scale, 0, 0, Math.PI * 2);
@@ -2486,16 +2701,23 @@ function drawFruit(kind, x, y, r, dimmed, shakeOffset = 0, scale = 1, rot = 0, s
 
   if (rot) ctx.rotate(rot);
   const source = f.image && (f.ready || (f.image.dataset && f.image.dataset.ready === "1")) ? f.image : f.canvas;
+  if (dimmed) ctx.globalAlpha = 0.28;
   ctx.drawImage(source, -size / 2, -size / 2, size, size);
   ctx.restore();
 }
+
 function drawIceShell(x, y, r) {
-  ctx.save();
-  ctx.translate(x, y);
   const size = r * 2.15;
   const half = size / 2;
+  const iceImg = imgReady("ice_shell");
+  if (iceImg) {
+    ctx.drawImage(iceImg, x - half - 4, y - half - 4, size + 8, size + 8);
+    return;
+  }
 
-  // Translucent glossy cyan ice cube encasing the fruit
+  ctx.save();
+  ctx.translate(x, y);
+
   const ig = ctx.createLinearGradient(-half, -half, half, half);
   ig.addColorStop(0, "rgba(215, 250, 255, 0.72)");
   ig.addColorStop(0.5, "rgba(130, 224, 255, 0.42)");
@@ -2507,13 +2729,11 @@ function drawIceShell(x, y, r) {
   ctx.fill();
   ctx.stroke();
 
-  // Outer icy blue contour
   ctx.strokeStyle = "rgba(28, 108, 178, 0.75)";
   ctx.lineWidth = 2;
   roundRect(ctx, -half - 1.5, -half - 1.5, size + 3, size + 3, 19);
   ctx.stroke();
 
-  // Diagonal specular ice glint + frost crack lines
   ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
   ctx.lineWidth = 3;
   ctx.beginPath();
@@ -2649,6 +2869,37 @@ function drawBoard() {
     drawFruit(kind, p.x, p.y, 27, false, 0, 1, 0, sx, sy);
   });
 
+  // Draw pair-merge magnet collision & flash animation inside the crate chute!
+  const dt = state.dt || 1;
+  for (let i = state.mergingPairs.length - 1; i >= 0; i--) {
+    const mp = state.mergingPairs[i];
+    mp.t += dt;
+    const prog = Math.min(1, mp.t / mp.maxT);
+    const curY1 = mp.y1 + (mp.midY - mp.y1) * prog;
+    const curY2 = mp.y2 + (mp.midY - mp.y2) * prog;
+    const sc = 1 + Math.sin(prog * Math.PI) * 0.32;
+
+    drawFruit(mp.kind, mp.x, curY1, 27, false, 0, sc, 0, 1.12, 0.88);
+    drawFruit(mp.kind, mp.x, curY2, 27, false, 0, sc, 0, 1.12, 0.88);
+
+    // Bright white-gold collision flash core as the two fruits fuse
+    ctx.save();
+    ctx.globalAlpha = Math.sin(prog * Math.PI) * 0.88;
+    const fg = ctx.createRadialGradient(mp.x, mp.midY, 4, mp.x, mp.midY, 48 * sc);
+    fg.addColorStop(0, "#ffffff");
+    fg.addColorStop(0.55, "#fff275");
+    fg.addColorStop(1, "rgba(255, 220, 40, 0)");
+    ctx.fillStyle = fg;
+    ctx.beginPath();
+    ctx.arc(mp.x, mp.midY, 48 * sc, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    if (mp.t >= mp.maxT) {
+      state.mergingPairs.splice(i, 1);
+    }
+  }
+
   // Draw the woven basket in front of the bottom slot fruit
   drawWovenBasket();
 }
@@ -2717,21 +2968,25 @@ function drawCoinPill(x, y) {
   ctx.fill();
   ctx.stroke();
 
-  // Glossy gold coin icon
+  // Glossy gold coin icon (uses icon_coin.png if present)
   const cx = x - pw / 2 + 25;
   const cy = y;
-  const cg = ctx.createRadialGradient(cx - 4, cy - 4, 2, cx, cy, 16);
-  cg.addColorStop(0, "#fff68f");
-  cg.addColorStop(0.6, "#ffc81c");
-  cg.addColorStop(1, "#cc7a00");
-  ctx.fillStyle = cg;
-  ctx.strokeStyle = "#6e3b00";
-  ctx.lineWidth = 2.8;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 15, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
+  const coinImg = imgReady("icon_coin");
+  if (coinImg) {
+    ctx.drawImage(coinImg, cx - 17, cy - 17, 34, 34);
+  } else {
+    const cg = ctx.createRadialGradient(cx - 4, cy - 4, 2, cx, cy, 16);
+    cg.addColorStop(0, "#fff68f");
+    cg.addColorStop(0.6, "#ffc81c");
+    cg.addColorStop(1, "#cc7a00");
+    ctx.fillStyle = cg;
+    ctx.strokeStyle = "#6e3b00";
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
   drawOutlinedText(
     `${state.coins}`,
     x + 14,
@@ -2977,13 +3232,19 @@ function drawGreenToolButton(cx, cy, label, iconType, freeCount) {
   ctx.fill();
   ctx.restore();
 
-  // Floating 3D Icon overlapping top of button
+  // Floating 3D Icon overlapping top of button (uses custom PNG icon if present in assets/images/)
   if (iconType === "dynamite") {
-    drawDynamiteIcon(cx + 4, by - 6);
+    const customIcon = imgReady("icon_dynamite");
+    if (customIcon) ctx.drawImage(customIcon, cx - 36, by - 44, 76, 76);
+    else drawDynamiteIcon(cx + 4, by - 6);
   } else if (iconType === "phone") {
-    drawVibratingPhoneIcon(cx, by - 10);
+    const customIcon = imgReady("icon_shake");
+    if (customIcon) ctx.drawImage(customIcon, cx - 38, by - 46, 76, 76);
+    else drawVibratingPhoneIcon(cx, by - 10);
   } else if (iconType === "arrows") {
-    drawShuffleArrowsIcon(cx, by - 6);
+    const customIcon = imgReady("icon_shuffle");
+    if (customIcon) ctx.drawImage(customIcon, cx - 38, by - 44, 76, 76);
+    else drawShuffleArrowsIcon(cx, by - 6);
   }
 
   // Button label ("消除" / "震动" / "整理")
@@ -2995,6 +3256,25 @@ function drawGreenToolButton(cx, cy, label, iconType, freeCount) {
     "#ffffff",
     "#143d06",
     8
+  );
+
+  // Free count or coin cost badge on top-right corner of the tool pill
+  const badgeX = bx + bw - 14;
+  const badgeY = by + 8;
+  ctx.fillStyle = freeCount > 0 ? "#ff3b30" : "#ffc82e";
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 3;
+  roundRect(ctx, badgeX - 28, badgeY - 14, 56, 26, 13);
+  ctx.fill();
+  ctx.stroke();
+  drawOutlinedText(
+    freeCount > 0 ? `免费` : `${TOOL_COST}币`,
+    badgeX,
+    badgeY - 1,
+    "900 15px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "#ffffff",
+    freeCount > 0 ? "#7a0e08" : "#5c3204",
+    4
   );
 
   ctx.restore();
@@ -3162,9 +3442,11 @@ function drawShuffleArrowsIcon(x, y) {
 }
 
 function drawEffects() {
+  const dt = state.dt || 1;
+
   // 1. Combo ambient screen border glow
   if (state.comboFlash > 0) {
-    state.comboFlash--;
+    state.comboFlash = Math.max(0, state.comboFlash - dt);
     ctx.save();
     ctx.strokeStyle = `rgba(255, 232, 64, ${(state.comboFlash / 28) * 0.65})`;
     ctx.lineWidth = 18;
@@ -3172,11 +3454,28 @@ function drawEffects() {
     ctx.restore();
   }
 
-  // 2. Expanding juice splash rings on the ice
+  // 2. Expanding shockwave rings (from pair clears, ice shatters, and tool activations!)
+  for (let i = state.shockwaves.length - 1; i >= 0; i--) {
+    const sw = state.shockwaves[i];
+    sw.life -= dt;
+    const prog = 1 - Math.max(0, sw.life / sw.maxLife);
+    const curR = sw.r + (sw.maxR - sw.r) * (1 - Math.pow(1 - prog, 2));
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, (1 - prog) * 0.85);
+    ctx.strokeStyle = sw.color || "#ffffff";
+    ctx.lineWidth = Math.max(1.5, (sw.lineWidth || 8) * (1 - prog * 0.7));
+    ctx.beginPath();
+    ctx.arc(sw.x, sw.y, curR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    if (sw.life <= 0) state.shockwaves.splice(i, 1);
+  }
+
+  // 3. Expanding juice splash rings on the ice
   for (let i = state.stains.length - 1; i >= 0; i--) {
     const st = state.stains[i];
-    st.r += (st.maxR - st.r) * 0.22;
-    st.life--;
+    st.r += (st.maxR - st.r) * 0.22 * dt;
+    st.life -= dt;
     ctx.save();
     ctx.globalAlpha = Math.max(0, (st.life / st.maxLife) * 0.48);
     ctx.fillStyle = st.color;
@@ -3187,14 +3486,14 @@ function drawEffects() {
     if (st.life <= 0) state.stains.splice(i, 1);
   }
 
-  // 3. Flying juice droplets & fruit pulp wedges
+  // 4. Flying juice droplets & fruit pulp wedges
   for (let i = state.sparks.length - 1; i >= 0; i--) {
     const s = state.sparks[i];
-    s.x += s.vx;
-    s.y += s.vy;
-    s.vy += 0.26;
-    s.rot = (s.rot || 0) + (s.vrot || 0);
-    s.life--;
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.vy += 0.26 * dt;
+    s.rot = (s.rot || 0) + (s.vrot || 0) * dt;
+    s.life -= dt;
 
     ctx.save();
     ctx.globalAlpha = Math.max(0, s.life / 34);
@@ -3219,11 +3518,35 @@ function drawEffects() {
     if (s.life <= 0) state.sparks.splice(i, 1);
   }
 
-  // 4. Floating outlined texts
+  // 5. Animated Combo Badge Banner at top of playfield
+  if (state.comboBanner && state.comboBanner.life > 0) {
+    const cb = state.comboBanner;
+    cb.life -= dt;
+    const age = cb.maxLife - cb.life;
+    const popScale = age < 7 ? 0.65 + (age / 7) * 0.5 : 1 + Math.sin(age * 0.25) * 0.05;
+    const alpha = Math.min(1, cb.life / 12);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(W / 2, 182 + Platform.safeTop);
+    ctx.scale(popScale, popScale);
+    drawOutlinedText(
+      `COMBO x${cb.combo}!`,
+      0,
+      0,
+      "900 38px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      "#ffe838",
+      "#7a1c08",
+      9
+    );
+    ctx.restore();
+    if (cb.life <= 0) state.comboBanner = null;
+  }
+
+  // 6. Floating outlined texts
   for (let i = state.texts.length - 1; i >= 0; i--) {
     const t = state.texts[i];
-    t.y -= 1.3;
-    t.life--;
+    t.y -= 1.3 * dt;
+    t.life -= dt;
     ctx.save();
     ctx.globalAlpha = Math.min(1, t.life / 18);
     const clampedX = Math.max(115, Math.min(W - 115, t.x));
@@ -3238,6 +3561,25 @@ function drawEffects() {
     );
     ctx.restore();
     if (t.life <= 0) state.texts.splice(i, 1);
+  }
+
+  // 7. Victory Confetti Ribbons
+  for (let i = state.confetti.length - 1; i >= 0; i--) {
+    const c = state.confetti[i];
+    c.x += c.vx * dt;
+    c.y += c.vy * dt;
+    c.vy = Math.min(9, c.vy + 0.22 * dt);
+    c.vx *= Math.pow(0.985, dt);
+    c.rot += c.vrot * dt;
+    c.life -= dt;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, Math.max(0, c.life / 24));
+    ctx.translate(c.x, c.y);
+    ctx.rotate(c.rot);
+    ctx.fillStyle = c.color;
+    ctx.fillRect(-c.w / 2, -c.h / 2, c.w, c.h);
+    ctx.restore();
+    if (c.life <= 0) state.confetti.splice(i, 1);
   }
 }
 
@@ -3274,26 +3616,30 @@ function drawHomeScreen() {
     drawFruit(hf.kind, hf.x, hf.y + dy, hf.r, false, 0, 1.05);
   });
 
-  // 3D Hero Logo Banner
-  drawOutlinedText(
-    "消消水果",
-    W / 2,
-    348,
-    "900 84px 'PingFang SC', 'Microsoft YaHei', sans-serif",
-    "#fffef2",
-    "#2c5808",
-    16
-  );
-  drawOutlinedText(
-    "冰爽漏斗 · 鲜果对对消",
-    W / 2,
-    428,
-    "900 30px 'PingFang SC', 'Microsoft YaHei', sans-serif",
-    "#ffe44d",
-    "#4a3208",
-    8
-  );
-
+  // 3D Hero Logo Banner (uses logo_title.png if placed in assets/images/)
+  const logoImg = imgReady("logo_title");
+  if (logoImg) {
+    ctx.drawImage(logoImg, (W - 520) / 2, 228, 520, 212);
+  } else {
+    drawOutlinedText(
+      "消消水果",
+      W / 2,
+      348,
+      "900 84px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      "#fffef2",
+      "#2c5808",
+      16
+    );
+    drawOutlinedText(
+      "冰爽漏斗 · 鲜果对对消",
+      W / 2,
+      428,
+      "900 30px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      "#ffe44d",
+      "#4a3208",
+      8
+    );
+  }
   // Center Showcase Card
   const cardW = 540;
   const cardH = 390;
@@ -3453,20 +3799,29 @@ function drawCanvasModal() {
 
   ctx.save();
   // Dimmed backdrop
-  ctx.fillStyle = "rgba(10, 32, 62, 0.62)";
+  ctx.fillStyle = "rgba(10, 32, 62, 0.65)";
   ctx.fillRect(0, 0, W, H);
 
-  const cardW = 580;
-  const textFont = "700 22px 'PingFang SC', 'Microsoft YaHei', sans-serif";
-  const lines = wrapLines(m.text, cardW - 76, textFont);
+  const extra = m.extra || null;
+  const isFruitBook = extra && extra.kind === "fruitBook";
+  const isVictory = extra && extra.kind === "victory";
+
+  const cardW = isFruitBook ? 636 : 580;
+  const textFont = "700 21px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+  const lines = wrapLines(m.text, cardW - 68, textFont);
 
   // Layout action buttons in 2 columns if > 3 buttons, else 1 or 2 per row
   const actions = m.actions || [];
-  const cols = actions.length > 3 ? 2 : actions.length === 2 ? 2 : 1;
+  const cols = actions.length > 3 ? 2 : actions.length >= 2 ? 2 : 1;
   const btnRows = Math.ceil(actions.length / cols);
-  const btnH = 66;
-  const btnGapY = 18;
-  const cardH = Math.min(H - 120, 175 + lines.length * 34 + btnRows * (btnH + btnGapY) + 28);
+  const btnH = 64;
+  const btnGapY = 16;
+
+  const extraContentH = isFruitBook ? 530 : isVictory ? 112 : 0;
+  const cardH = Math.min(
+    H - 80,
+    168 + lines.length * 32 + extraContentH + btnRows * (btnH + btnGapY) + 28
+  );
   const cardX = (W - cardW) / 2;
   const cardY = (H - cardH) / 2;
 
@@ -3492,16 +3847,48 @@ function drawCanvasModal() {
   ctx.fill();
   ctx.stroke();
 
+  // Optional modal ribbon banner image if provided in assets/images/modal_ribbon.png
+  const ribbonImg = imgReady("modal_ribbon");
+  if (ribbonImg) {
+    ctx.drawImage(ribbonImg, (W - 460) / 2, cardY - 32, 460, 110);
+  }
+
   // Modal Title
   drawOutlinedText(
     m.title,
     W / 2,
-    cardY + 58,
-    "900 40px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    cardY + 54,
+    "900 38px 'PingFang SC', 'Microsoft YaHei', sans-serif",
     "#fffef2",
     "#4a5d13",
     9
   );
+
+  let cursorY = cardY + 108;
+
+  // If Victory modal: draw 3 animated 3D stars stamping in!
+  if (isVictory) {
+    const elapsedMs = Math.max(0, nowMs() - (extra.createdAt || 0));
+    const earned = extra.stars || 3;
+    for (let s = 0; s < 3; s++) {
+      const starDelay = s * 160;
+      const t = Math.max(0, Math.min(1, (elapsedMs - starDelay) / 240));
+      const bounce = t < 1 ? 1.5 - 0.5 * t : 1 + Math.sin((elapsedMs - starDelay) * 0.008) * 0.05;
+      const sx = W / 2 + (s - 1) * 116;
+      const sy = cursorY + 34 + (s === 1 ? -10 : 4);
+      ctx.save();
+      ctx.translate(sx, sy);
+      const sc = t > 0 ? bounce : 0.01;
+      ctx.scale(sc, sc);
+      if (s < earned) {
+        drawStarShape(0, 0, 38, 17, "#ffd83b", "#6e3b00", 5);
+      } else {
+        drawStarShape(0, 0, 36, 16, "#d0d7de", "#637282", 4);
+      }
+      ctx.restore();
+    }
+    cursorY += 108;
+  }
 
   // Modal Body Lines
   ctx.font = textFont;
@@ -3509,12 +3896,78 @@ function drawCanvasModal() {
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   lines.forEach((line, idx) => {
-    ctx.fillText(line, W / 2, cardY + 124 + idx * 34);
+    ctx.fillText(line, W / 2, cursorY + idx * 32);
   });
+  cursorY += lines.length * 32 + 16;
 
-  // Action Buttons & HitBoxes
   m.hitBoxes = [];
-  const startY = cardY + 138 + lines.length * 34;
+
+  // If Fruit Book modal: render a rich 4-column visual 3D fruit card grid (14 fruits)!
+  if (isFruitBook) {
+    const gCols = 4;
+    const cellW = 134;
+    const cellH = 118;
+    const gapX = 14;
+    const gapY = 12;
+    const gridW = gCols * cellW + (gCols - 1) * gapX;
+    const startX = (W - gridW) / 2;
+
+    FRUITS.forEach((fr, idx) => {
+      const r = Math.floor(idx / gCols);
+      const c = idx % gCols;
+      const itemsInRow = Math.min(gCols, FRUITS.length - r * gCols);
+      const rowW = itemsInRow * cellW + (itemsInRow - 1) * gapX;
+      const rx = (W - rowW) / 2 + c * (cellW + gapX);
+      const ry = cursorY + r * (cellH + gapY);
+
+      const count = save.fruitStats[idx] || 0;
+      const claimed = !!save.claimedFruits[idx];
+      const canClaim = count >= 6 && !claimed;
+
+      // Card background
+      ctx.fillStyle = canClaim ? "#fff6b8" : count > 0 ? "#ffffff" : "#eef3f7";
+      ctx.strokeStyle = canClaim ? "#f09418" : count > 0 ? "#8ad11f" : "#b8c6d4";
+      ctx.lineWidth = canClaim ? 4 : 3;
+      roundRect(ctx, rx, ry, cellW, cellH, 16);
+      ctx.fill();
+      ctx.stroke();
+
+      // Fruit sprite (dimmed silhouette if count === 0)
+      drawFruit(idx, rx + cellW / 2, ry + 42, 24, count === 0);
+
+      // Fruit name + progress badge
+      ctx.font = "800 16px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+      ctx.fillStyle = count > 0 ? "#244058" : "#7c8d9e";
+      ctx.textAlign = "center";
+      ctx.fillText(count > 0 ? fr.name : "???", rx + cellW / 2, ry + 82);
+
+      const statusText = claimed ? "已领奖" : canClaim ? "点击领60币" : `${Math.min(6, count)}/6`;
+      ctx.font = "700 13px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+      ctx.fillStyle = claimed ? "#529e14" : canClaim ? "#d95008" : "#6c7f92";
+      ctx.fillText(statusText, rx + cellW / 2, ry + 102);
+
+      if (canClaim) {
+        m.hitBoxes.push({
+          x: rx,
+          y: ry,
+          w: cellW,
+          h: cellH,
+          action: () => {
+            save.claimedFruits[idx] = true;
+            state.coins += 60;
+            save.coins = state.coins;
+            writeSave();
+            Audio.play("win");
+            Platform.vibrate("medium");
+            openFruitBook();
+          },
+        });
+      }
+    });
+    cursorY += 4 * (cellH + gapY) + 8;
+  }
+
+  const startY = cursorY;
   const btnW = cols === 2 ? 236 : 340;
   const gapX = 24;
 
