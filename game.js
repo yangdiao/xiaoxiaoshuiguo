@@ -608,18 +608,22 @@ function getSlopeY(x) {
   return 962;
 }
 
+function getFruitPhysR(kind) {
+  const f = FRUITS && FRUITS[kind % FRUITS.length];
+  return (f && f.physR) || 31;
+}
+
 /**
- * Invisible V-trough floor supporting waiting fruits on the board:
- * Sits ~54px above the physical V-funnel ice slope so the entire bottom row of 6-7 fruits
- * has a clean vertical drop gap onto the ice slope and can roll freely down into the chute
- * without being blocked by adjacent bottom-row neighbors.
+ * Physical V-slope floor supporting waiting fruits on the board:
+ * Sits right on the white V-funnel ice slope (with a gentle arch bridge across the throat x=304..416)
+ * so bottom-row fruits visibly touch the ice slope and can roll straight into the chute when tapped.
  */
-function getPileFloorY(x, r = 40) {
-  const clampedX = Math.max(48, Math.min(W - 48, x));
-  if (clampedX < 304) return 716 + (clampedX / 304) * 144 - r * 0.85;
-  if (clampedX > 416) return 716 + ((720 - clampedX) / 304) * 144 - r * 0.85;
+function getPileFloorY(x, physR = 31) {
+  const clampedX = Math.max(46, Math.min(W - 46, x));
+  if (clampedX < 304) return 772 + (clampedX / 304) * 184 - physR;
+  if (clampedX > 416) return 772 + ((720 - clampedX) / 304) * 184 - physR;
   const norm = (clampedX - 360) / 56;
-  return 862 - (1 - norm * norm) * 10 - r * 0.85;
+  return 956 - (1 - norm * norm) * 10 - physR;
 }
 
 function buildPileLayout(levelIndex) {
@@ -645,8 +649,9 @@ function buildPileLayout(levelIndex) {
     ];
     return tutorialRows.map((item, idx) => {
       const r = 42;
-      const floorY = Math.round(getPileFloorY(item.x, r));
-      const restY = item.row === 0 ? floorY : Math.round(floorY - r * 1.92);
+      const physR = getFruitPhysR(item.kind);
+      const floorY = Math.round(getPileFloorY(item.x, physR) - 28);
+      const restY = item.row === 0 ? floorY : Math.round(floorY - physR * 2.15);
       return {
         id: idx,
         kind: item.kind,
@@ -660,6 +665,7 @@ function buildPileLayout(levelIndex) {
         vy: 0,
         rot: 0,
         r,
+        physR,
         frozen: 0,
         removed: false,
         falling: false,
@@ -702,7 +708,6 @@ function buildPileLayout(levelIndex) {
   // Generate an authentic 2D physics-packed fruit pile above the V-funnel slope:
   // Upper fruits nestle directly into the valleys between lower fruits in true physical contact.
   const radius = 40;
-  const minDist = radius * 1.94; // 77.6px physical contact distance
   const colMinX = 64;
   const colMaxX = W - 64;
   const colStep = (colMaxX - colMinX) / (cols - 1);
@@ -717,8 +722,11 @@ function buildPileLayout(levelIndex) {
     const jitterX = (rand() - 0.5) * 22;
     let x = Math.max(56, Math.min(W - 56, Math.round(colMinX + c * colStep + stagger + jitterX)));
 
-    let restY = getPileFloorY(x, radius);
+    const kind = bag[idx];
+    const physR = getFruitPhysR(kind);
+    let restY = getPileFloorY(x, physR);
     for (const p of placed) {
+      const minDist = physR + (p.physR || 31) + 2;
       const dx = Math.abs(x - p.x);
       if (dx < minDist) {
         const dy = Math.sqrt(minDist * minDist - dx * dx);
@@ -735,7 +743,7 @@ function buildPileLayout(levelIndex) {
 
     const t = {
       id: idx,
-      kind: bag[idx],
+      kind,
       col: c,
       row,
       x,
@@ -746,6 +754,7 @@ function buildPileLayout(levelIndex) {
       vy: 0,
       rot: 0,
       r: radius,
+      physR,
       frozen: isFrozen ? 1 : 0,
       removed: false,
       falling: false,
@@ -786,18 +795,18 @@ function visibleAliveTiles() {
  * Settles a single fruit from `startX` by alternating vertical gravity drop and
  * single-shoulder arc sliding until it rests on the V-trough floor or in a stable 2-point V-valley.
  */
-function settleOneFruit(startX, r, placed) {
-  const minDist = r * 1.92; // 76.8px contact distance
-  const minX = 52;
-  const maxX = W - 52;
+function settleOneFruit(startX, physR, placed) {
+  const minX = 48;
+  const maxX = W - 48;
   let x = Math.max(minX, Math.min(maxX, startX));
 
   for (let step = 0; step < 4; step++) {
-    // 1. Drop straight down at current x until hitting floor or highest lower fruit
-    let y = getPileFloorY(x, r);
+    // 1. Drop straight down at current x until hitting V-slope floor or highest lower fruit
+    let y = getPileFloorY(x, physR);
     let primary = null;
     for (let i = 0; i < placed.length; i++) {
       const p = placed[i];
+      const minDist = physR + (p.physR || 31) + 2;
       const dx = Math.abs(x - p.targetX);
       if (dx < minDist) {
         const dy = Math.sqrt(minDist * minDist - dx * dx);
@@ -816,13 +825,14 @@ function settleOneFruit(startX, r, placed) {
     let rightSup = null;
     for (let i = 0; i < placed.length; i++) {
       const p = placed[i];
+      const minDist = physR + (p.physR || 31) + 2;
       const dx = x - p.targetX; // positive = fruit is to the RIGHT of supporter p
       const absDx = Math.abs(dx);
       if (absDx < minDist) {
         const dy = Math.sqrt(minDist * minDist - absDx * absDx);
         if (Math.abs(y - (p.targetY - dy)) <= 2.5) {
-          if (dx > 8) leftSup = p;
-          else if (dx < -8) rightSup = p;
+          if (dx > 7) leftSup = p;
+          else if (dx < -7) rightSup = p;
           else {
             leftSup = p;
             rightSup = p;
@@ -831,7 +841,7 @@ function settleOneFruit(startX, r, placed) {
       }
     }
 
-    // Stable if supported on both sides (2-point V-pocket) or balanced dead-center (±8px)
+    // Stable if supported on both sides (2-point V-pocket) or balanced dead-center (±7px)
     if (leftSup && rightSup) {
       return { x: Math.round(x), y: Math.round(y) };
     }
@@ -842,13 +852,14 @@ function settleOneFruit(startX, r, placed) {
     let rolledY = y;
     let hitSecondSupport = false;
 
-    for (let s = 4; s <= 52; s += 4) {
+    for (let s = 4; s <= 56; s += 4) {
       const nx = Math.max(minX, Math.min(maxX, x + slideDir * s));
       if (nx === rolledX) break;
 
-      let reqY = getPileFloorY(nx, r);
+      let reqY = getPileFloorY(nx, physR);
       for (let i = 0; i < placed.length; i++) {
         const p = placed[i];
+        const minDist = physR + (p.physR || 31) + 2;
         const dx = Math.abs(nx - p.targetX);
         if (dx < minDist) {
           const dy = Math.sqrt(minDist * minDist - dx * dx);
@@ -866,7 +877,7 @@ function settleOneFruit(startX, r, placed) {
       }
     }
 
-    if (rolledY - y >= 8) {
+    if (rolledY - y >= 7) {
       x = rolledX;
       if (hitSecondSupport) {
         return { x: Math.round(rolledX), y: Math.round(rolledY) };
@@ -875,7 +886,7 @@ function settleOneFruit(startX, r, placed) {
       return { x: Math.round(x), y: Math.round(y) };
     }
   }
-  return { x: Math.round(x), y: Math.round(getPileFloorY(x, r)) };
+  return { x: Math.round(x), y: Math.round(getPileFloorY(x, physR)) };
 }
 
 function solvePileEquilibrium(tileList, levelIndex = state.level) {
@@ -886,10 +897,11 @@ function solvePileEquilibrium(tileList, levelIndex = state.level) {
     const sorted = tileList.slice().sort((a, b) => b.targetY - a.targetY);
     const placed = [];
     for (const t of sorted) {
-      let restY = Math.round(getPileFloorY(t.targetX, t.r));
+      const physR = t.physR || getFruitPhysR(t.kind);
+      let restY = Math.round(getPileFloorY(t.targetX, physR) - 28);
       for (const p of placed) {
         if (Math.abs(t.targetX - p.targetX) < 30) {
-          restY = Math.min(restY, Math.round(p.targetY - t.r * 1.92));
+          restY = Math.min(restY, Math.round(p.targetY - physR * 2.15));
         }
       }
       t.targetY = restY;
@@ -904,7 +916,7 @@ function solvePileEquilibrium(tileList, levelIndex = state.level) {
     const sorted = tileList.slice().sort((a, b) => b.targetY - a.targetY || a.id - b.id);
     const placed = [];
     for (const t of sorted) {
-      const pos = settleOneFruit(t.targetX || t.x, t.r, placed);
+      const pos = settleOneFruit(t.targetX || t.x, t.physR || getFruitPhysR(t.kind), placed);
       if (pos.x !== t.targetX || pos.y !== t.targetY) changed++;
       t.targetX = pos.x;
       t.targetY = pos.y;
@@ -983,19 +995,45 @@ function stepPilePhysics(tileList) {
 function findBlockingTiles(tile) {
   const directSupports = [];
   const corridorBlockers = [];
-  const contactDist = tile.r * 2.12; // ~84.8px
+  const r1 = tile.physR || getFruitPhysR(tile.kind);
+  const floorY = getPileFloorY(tile.x, r1);
+  const onSlopeFloor = tile.y >= floorY - 6;
+
+  // If the fruit is already resting on the bottom V-slope, it rolls inward along the slope when picked!
+  // Only block it if another fruit on the slope immediately inward/below physically blocks its rolling path.
+  if (onSlopeFloor && state.level > 0) {
+    const inwardDir = tile.x < W / 2 - 28 ? 1 : tile.x > W / 2 + 28 ? -1 : 0;
+    if (inwardDir === 0) return []; // right at the throat mouth — 100% unblocked!
+    for (const other of state.tiles) {
+      if (other.id === tile.id || other.removed || other.falling) continue;
+      const r2 = other.physR || getFruitPhysR(other.kind);
+      const dx = other.x - tile.x;
+      const dy = other.y - tile.y;
+      const dist = Math.hypot(dx, dy);
+      // Only blocked if an inward fruit is actually touching/overlapping its downward slope path
+      if (dx * inwardDir > 10 && dy > 10 && dist < (r1 + r2) * 0.96) {
+        directSupports.push({ tile: other, dist });
+      }
+    }
+    directSupports.sort((a, b) => a.dist - b.dist);
+    return directSupports.map((b) => b.tile);
+  }
 
   for (const other of state.tiles) {
     if (other.id === tile.id || other.removed || other.falling) continue;
     const dy = other.y - tile.y;
     if (dy <= 14) continue;
+    const r2 = other.physR || getFruitPhysR(other.kind);
+    const sumR = r1 + r2;
     const dx = other.x - tile.x;
     const absDx = Math.abs(dx);
     const dist = Math.hypot(dx, dy);
 
-    if (dist <= contactDist && absDx < tile.r * 1.82) {
+    // 1. Direct physical support underneath (within actual fruit radii contact + 4px margin)
+    if (dist <= sumR + 5 && absDx < sumR * 0.92) {
       directSupports.push({ tile: other, dist, dy });
-    } else if (absDx < tile.r * 1.38) {
+    } else if (absDx < sumR * 0.78) {
+      // 2. Directly in the vertical drop corridor below `tile`
       corridorBlockers.push({ tile: other, dist, dy });
     }
   }
@@ -1402,6 +1440,7 @@ function returnSlotFruitsToBoard(count) {
       vy: -4,
       rot: 0,
       r: 40,
+      physR: getFruitPhysR(kind),
       frozen: 0,
       removed: false,
       falling: false,

@@ -2,20 +2,20 @@
  * Each painter renders on a 160x160 offscreen canvas centered at (80, 80).
  */
 var FRUITS = [
-  { id: "strawberry", name: "草莓", paint: paintStrawberry },
-  { id: "peach", name: "桃子", paint: paintPeach },
-  { id: "blueberry", name: "蓝莓", paint: paintBlueberry },
-  { id: "mangosteen", name: "山竹", paint: paintMangosteen },
-  { id: "orange", name: "橘子", paint: paintOrange },
-  { id: "persimmon", name: "柿子", paint: paintPersimmon },
-  { id: "watermelon", name: "西瓜", paint: paintWatermelon },
-  { id: "pear", name: "梨", paint: paintPear },
-  { id: "banana", name: "香蕉", paint: paintBanana },
-  { id: "dragonfruit", name: "火龙果", paint: paintDragonfruit },
-  { id: "melon", name: "哈密瓜", paint: paintMelon },
-  { id: "waxapple", name: "莲雾", paint: paintWaxapple },
-  { id: "pomegranate", name: "石榴", paint: paintPomegranate },
-  { id: "kiwi", name: "猕猴桃", paint: paintKiwi },
+  { id: "strawberry", name: "草莓", physR: 31, paint: paintStrawberry },
+  { id: "peach", name: "桃子", physR: 33, paint: paintPeach },
+  { id: "blueberry", name: "蓝莓", physR: 31.5, paint: paintBlueberry },
+  { id: "mangosteen", name: "山竹", physR: 31, paint: paintMangosteen },
+  { id: "orange", name: "橘子", physR: 31, paint: paintOrange },
+  { id: "persimmon", name: "柿子", physR: 31, paint: paintPersimmon },
+  { id: "watermelon", name: "西瓜", physR: 31.5, paint: paintWatermelon },
+  { id: "pear", name: "梨", physR: 29.5, paint: paintPear },
+  { id: "banana", name: "香蕉", physR: 28.5, paint: paintBanana },
+  { id: "dragonfruit", name: "火龙果", physR: 31.5, paint: paintDragonfruit },
+  { id: "melon", name: "哈密瓜", physR: 31, paint: paintMelon },
+  { id: "waxapple", name: "莲雾", physR: 30, paint: paintWaxapple },
+  { id: "pomegranate", name: "石榴", physR: 31, paint: paintPomegranate },
+  { id: "kiwi", name: "猕猴桃", physR: 30, paint: paintKiwi },
 ];
 
 function ensureRoundRect(ctx) {
