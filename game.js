@@ -1212,6 +1212,46 @@ function shatterIceShell(tile) {
   });
 }
 
+/**
+ * Strictly vertical drop (`dx = 0`, zero horizontal shift) when a blocked fruit is tapped:
+ * - If there is a genuine vertical gap straight below `tile` (not wedged between left/right fruits),
+ *   it drops straight down at its exact `targetX` until it physically touches the highest blocking fruit.
+ * - Because `targetX` never changes, tapping it again 2, 3, or 100 times will yield `dropDist = 0`
+ *   and can NEVER creep sideways around a blocker!
+ */
+function dropBlockedFruitStraightDown(tile) {
+  const r1 = tile.physR || getFruitPhysR(tile.kind);
+  const x = tile.targetX || tile.x;
+  const curY = tile.targetY || tile.y;
+  const others = state.tiles.filter(
+    (o) => o.id !== tile.id && !o.removed && !o.falling && o.row <= state.maxVisibleRow
+  );
+
+  let stopY = getPileFloorY(x, r1);
+  for (const p of others) {
+    const px = p.targetX || p.x;
+    const py = p.targetY || p.y;
+    if (py <= curY + 4) continue;
+    const minDist = r1 + (p.physR || 31) + 4;
+    const dx = Math.abs(x - px);
+    if (dx < minDist) {
+      const dy = Math.sqrt(minDist * minDist - dx * dx);
+      const candY = py - dy;
+      if (candY < stopY) {
+        stopY = candY;
+      }
+    }
+  }
+
+  const dropDist = Math.round(stopY - curY);
+  if (dropDist >= 10) {
+    tile.targetY = Math.round(stopY);
+    state.pileSettling = Math.max(state.pileSettling, 28);
+    return dropDist;
+  }
+  return 0;
+}
+
 function pickTile(tile) {
   if (!state.running) return;
   if (state.slot.length + state.falling.length >= SLOT_LIMIT) {
@@ -1228,14 +1268,15 @@ function pickTile(tile) {
   if (blockers.length) {
     Audio.play("locked");
     Platform.vibrate("medium");
-    const blocker = blockers[0];
+    const droppedDist = dropBlockedFruitStraightDown(tile);
+    const blocker = findBlockingTile(tile) || blockers[0];
 
     // Apply a real physical downward/lateral nudge against the blocking fruit below
     const dx = blocker.x - tile.x;
-    const dy = blocker.y - tile.y;
+    const dy = blocker.y - tile.targetY;
     const dist = Math.max(1, Math.hypot(dx, dy));
-    tile.bumpX = (dx / dist) * 12;
-    tile.bumpY = (dy / dist) * 12;
+    tile.bumpX = (dx / dist) * 10;
+    tile.bumpY = (dy / dist) * 10;
     tile.bumpT = 12;
     tile.shake = 14;
     tile.scaleX = 1.1;
@@ -1249,19 +1290,19 @@ function pickTile(tile) {
     });
 
     state.blockArcs.push({
-      x1: tile.x,
-      y1: tile.y,
+      x1: tile.targetX,
+      y1: tile.targetY,
       x2: blocker.x,
       y2: blocker.y,
-      cx: (tile.x + blocker.x) / 2,
-      cy: (tile.y + blocker.y) / 2,
+      cx: (tile.targetX + blocker.x) / 2,
+      cy: (tile.targetY + blocker.y) / 2,
       life: 26,
       maxLife: 26,
     });
     state.texts.push({
-      x: tile.x,
-      y: Math.max(155, tile.y - 42),
-      text: "被下方挡住!",
+      x: tile.targetX,
+      y: Math.max(155, tile.targetY - 42),
+      text: droppedDist >= 10 ? "滑落卡住!" : "被下方挡住!",
       color: "#fff5f5",
       stroke: "#a8130d",
       life: 30,
