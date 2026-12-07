@@ -187,15 +187,16 @@ const Platform = {
 
 function buildLevels() {
   const presets = [
+    // Level 1: 12-fruit beginner tutorial (6 cols x 2 rows)
     { total: 12, kinds: 3, cols: 6, parSec: 25, tutorial: true },
-    { total: 174, kinds: 12, cols: 7, parSec: 170 },
   ];
-  for (let i = 2; i < 30; i++) {
-    const groups = Math.min(60, 14 + i * 2);
-    const total = groups * 2; // Guaranteed even number of fruits for pair clearing
-    const kinds = Math.min(FRUITS.length, 6 + Math.floor(i / 3));
-    const cols = total >= 80 ? 7 : 6;
-    const parSec = Math.round(total * 0.85);
+  // Levels 2..30: strictly increasing row-multiples of 7 (98 -> 112 -> 126 -> ... -> 252)
+  for (let i = 1; i < 30; i++) {
+    const rows = Math.min(36, 12 + i * 2); // L2 = 14 rows (98), L3 = 16 rows (112), L4 = 18 rows (126), ..., L13+ = up to 36 rows (252)
+    const cols = 7;
+    const total = rows * cols; // Guaranteed even number (rows is always even: 14, 16, 18, ..., 36)
+    const kinds = FRUITS.length; // All 14 fruit kinds active from Level 2 onward!
+    const parSec = Math.round(total * 0.9);
     presets.push({ total, kinds, cols, parSec });
   }
   return presets;
@@ -684,30 +685,60 @@ function buildPileLayout(levelIndex) {
   }
   const rand = mulberry32((levelIndex + 1) * 98765 + 13579);
 
-  // Build pairs of fruit kinds in 2-row local bands so every fruit's partner
-  // is guaranteed to be nearby (within 1-2 layers), making 4-crate stack play
-  // strategic, fair, and always solvable!
+  // 3-Phase Flow & Monetization Shuffling ("先甜 -> 中盘博弈 -> 决胜高压逼道具/复活"):
+  // - Phase 1 (Bottom 25% of pile, cleared first): tight 2-row pair bands + 6 kinds for fast, addictive early combos!
+  // - Phase 2 (Middle 35% of pile): 5-row vertical pair separation where 1st fruit of each pair sits in lower rows
+  //   and its partner is buried 2-4 rows above it (requires 4-crate LIFO stack planning & free tool usage!).
+  // - Phase 3 (Top 40% of pile, final 65%..100% endgame): 7-row vertical pair separation across all `cfg.kinds`
+  //   so the two halves of each pair are separated across layers, creating high-tension pinch points around 75-85% progress!
   const cols = cfg.cols || 7;
-  const bandPairs = cols; // 1 band = 2 rows = cols * 2 fruits = cols pairs
   const totalPairs = Math.floor(cfg.total / CLEAR_COUNT);
   const bag = [];
   let pairIdx = 0;
   while (pairIdx < totalPairs) {
-    const chunkCount = Math.min(bandPairs, totalPairs - pairIdx);
-    const chunk = [];
-    for (let p = 0; p < chunkCount; p++) {
-      const kind = (pairIdx + p + Math.floor(rand() * 3)) % cfg.kinds;
-      chunk.push(kind, kind);
+    const progress = pairIdx / totalPairs;
+    if (progress < 0.58) {
+      const bandPairs = cols; // First ~60% of level: 2-row local pairs for smooth, addictive early combos!
+      const activeKinds = Math.max(8, Math.min(cfg.kinds, cfg.kinds - 3));
+      const chunkCount = Math.min(bandPairs, totalPairs - pairIdx);
+      const chunk = [];
+      for (let p = 0; p < chunkCount; p++) {
+        const kind = (pairIdx + p) % activeKinds;
+        chunk.push(kind, kind);
+      }
+      for (let i = chunk.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        [chunk[i], chunk[j]] = [chunk[j], chunk[i]];
+      }
+      bag.push(...chunk);
+      pairIdx += chunkCount;
+    } else {
+      // Mid & Endgame: split each batch into a `lowerHalf` (exposed first) and `upperHalf` (buried 2-3 rows higher)
+      // where `chunkCount` is strictly <= `activeKinds` so every fruit in `lowerHalf` is a DIFFERENT kind!
+      // That means clearing a row requires strategic 4-crate stack ordering or spending a tool/revive!
+      const activeKinds = cfg.kinds;
+      const spanPairs = Math.min(activeKinds, 13);
+      const chunkCount = Math.min(spanPairs, totalPairs - pairIdx);
+      const lowerHalf = [];
+      const upperHalf = [];
+      const kindOffset = Math.floor(rand() * activeKinds);
+      for (let p = 0; p < chunkCount; p++) {
+        const kind = (kindOffset + p) % activeKinds;
+        lowerHalf.push(kind);
+        upperHalf.push(kind);
+      }
+      for (let i = lowerHalf.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        [lowerHalf[i], lowerHalf[j]] = [lowerHalf[j], lowerHalf[i]];
+      }
+      for (let i = upperHalf.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        [upperHalf[i], upperHalf[j]] = [upperHalf[j], upperHalf[i]];
+      }
+      bag.push(...lowerHalf, ...upperHalf);
+      pairIdx += chunkCount;
     }
-    // Shuffle within this 2-row band
-    for (let i = chunk.length - 1; i > 0; i--) {
-      const j = Math.floor(rand() * (i + 1));
-      [chunk[i], chunk[j]] = [chunk[j], chunk[i]];
-    }
-    bag.push(...chunk);
-    pairIdx += chunkCount;
   }
-
   // Generate an authentic 2D physics-packed fruit pile above the V-funnel slope:
   // Upper fruits nestle directly into the valleys between lower fruits in true physical contact.
   const radius = 40;
@@ -740,9 +771,11 @@ function buildPileLayout(levelIndex) {
       }
     }
     const targetY = Math.round(restY);
-    const canFreeze = levelIndex >= 1 && row >= 1 && row <= 5;
-    const freezeModulo = levelIndex === 1 ? 11 : Math.max(4, 9 - Math.floor(levelIndex / 3));
-    const isFrozen = canFreeze && (idx % freezeModulo === 3);
+    // Ice-encased fruits appear from row 2 all the way to the top of the level (more frequent in mid/late rows)
+    const canFreeze = levelIndex >= 1 && row >= 2;
+    const baseModulo = Math.max(4, 10 - Math.floor(levelIndex / 2));
+    const freezeModulo = row >= 7 ? Math.max(4, baseModulo - 2) : baseModulo;
+    const isFrozen = canFreeze && ((idx + row) % freezeModulo === 3);
 
     const t = {
       id: idx,
@@ -1228,11 +1261,11 @@ function blocked(tile) {
 
 /**
  * Row-by-row gravity progression ("消完第一排，整体下滑一排"):
- * - While the current bottom row on the V-trough floor still has fruits and there is at least
- *   one reachable matching pair on screen, other fruits stay stably in place (leaving visible
- *   empty slots in the bottom row as you clear it!).
- * - As soon as the bottom row is cleared (or if no matching pair is reachable on screen, or `forceAll`),
- *   `maxVisibleRow` advances by 1 and the entire fruit pile cascades down one full layer!
+ * - While the current bottom row on the V-trough floor still has fruits, upper fruits stay stably
+ *   in place and the game NEVER auto-drops reserve rows just to hand out free pairs!
+ * - Players must use the 4 wooden crates strategically to dig out deeper fruits, or spend tools/revive.
+ * - Only when the bottom floor row is completely cleared (0 left on floor), or on-screen fruits drop
+ *   below 2 rows (< 14 fruits), or `forceAll` is triggered by a tool, does the pile cascade down a row!
  */
 function settleColumns(forceAll = false) {
   const active = aliveTiles();
@@ -1254,18 +1287,18 @@ function settleColumns(forceAll = false) {
   const needCascade =
     forceAll ||
     remainingOnFloor.length === 0 ||
-    !hasUnblockedPairOnScreen();
+    released.length <= cols * 2;
 
   if (!needCascade) {
     return;
   }
 
-  // Release reserve rows until we restore ~7 rows on screen (~49 fruits) and have a playable pair
+  // Release 1 reserve row (or up to 2 if screen is very sparse after bomb/revive)
   let addedRows = 0;
   while (
     addedRows < 2 &&
     active.some((t) => t.row > state.maxVisibleRow) &&
-    (addedRows === 0 || !hasUnblockedPairOnScreen() || active.filter((t) => t.row <= state.maxVisibleRow).length < cols * 6)
+    (addedRows === 0 || active.filter((t) => t.row <= state.maxVisibleRow).length < cols * 5)
   ) {
     state.maxVisibleRow++;
     addedRows++;
@@ -1359,9 +1392,22 @@ function pickTile(tile) {
     return;
   }
 
-  // If the fruit is encased in a 3D crystal ice block, tapping it shatters the ice shell!
+  // Ice-encased fruits CANNOT be tapped open for free!
+  // They are shattered by clearing a pair (shockwave cracks the lowest frozen fruit) or by using the "震动" tool!
   if (tile.frozen > 0) {
-    shatterIceShell(tile);
+    Audio.play("locked");
+    Platform.vibrate("medium");
+    tile.shake = 16;
+    tile.scaleX = 1.1;
+    tile.scaleY = 0.9;
+    state.texts.push({
+      x: tile.x,
+      y: Math.max(155, tile.y - 42),
+      text: "冰封中! 消除配对或用震动破冰",
+      color: "#e6fcff",
+      stroke: "#165284",
+      life: 34,
+    });
     return;
   }
 
@@ -1599,6 +1645,13 @@ function resolveSlot() {
       Platform.vibrate("medium");
     }
 
+    // Pair-clear shockwave automatically shatters the lowest visible ice-encased fruit on the board!
+    const frozenOnScreen = visibleAliveTiles()
+      .filter((t) => t.frozen > 0)
+      .sort((a, b) => b.y - a.y);
+    if (frozenOnScreen.length > 0) {
+      shatterIceShell(frozenOnScreen[0]);
+    }
     const fruitName = FRUITS[clearedKind % FRUITS.length].name;
     state.texts.push({
       x: W / 2,
@@ -1837,6 +1890,35 @@ function useShuffle() {
       const j = Math.floor(Math.random() * (i + 1));
       [kinds[i], kinds[j]] = [kinds[j], kinds[i]];
     }
+    // Pair up visible unblocked fruits so using "整理" immediately gives 2-3 clean matches on screen!
+    const unblockedVis = list
+      .filter((t) => t.row <= state.maxVisibleRow && !t.frozen && !blocked(t))
+      .sort((a, b) => b.y - a.y);
+    const usedIndices = new Set();
+
+    // 1. Match top slot fruit if present
+    if (state.slot.length > 0 && unblockedVis.length >= 1) {
+      const topSlotKind = state.slot[state.slot.length - 1];
+      const dstIdx = list.indexOf(unblockedVis[0]);
+      const srcIdx = kinds.findIndex((k, idx) => k === topSlotKind && idx !== dstIdx);
+      if (dstIdx !== -1 && srcIdx !== -1) {
+        [kinds[dstIdx], kinds[srcIdx]] = [kinds[srcIdx], kinds[dstIdx]];
+        usedIndices.add(dstIdx);
+      }
+    }
+
+    // 2. Group another pair among the remaining unblocked bottom fruits
+    const freeUnb = unblockedVis.map((t) => list.indexOf(t)).filter((idx) => idx !== -1 && !usedIndices.has(idx));
+    if (freeUnb.length >= 2) {
+      const idxA = freeUnb[0];
+      const idxB = freeUnb[1];
+      const targetKind = kinds[idxA];
+      const partnerIdx = kinds.findIndex((k, idx) => k === targetKind && idx !== idxA && !usedIndices.has(idx));
+      if (partnerIdx !== -1 && partnerIdx !== idxB) {
+        [kinds[idxB], kinds[partnerIdx]] = [kinds[partnerIdx], kinds[idxB]];
+      }
+    }
+
     list.forEach((t, i) => {
       t.kind = kinds[i];
       t.physR = getFruitPhysR(t.kind);
