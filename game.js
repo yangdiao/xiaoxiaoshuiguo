@@ -585,7 +585,7 @@ const state = {
   boardShake: 0,
   comboFlash: 0,
   pileSettling: 0,
-  rowClearedQuota: 0,
+  maxVisibleRow: 4,
   running: false,
   modal: null,
   homeMenu: null,
@@ -771,11 +771,21 @@ function buildPileLayout(levelIndex) {
     tiles.push(t);
   }
 
-  // Pre-compute rock-solid static equilibrium targets so the pile is 100% still at rest
-  solvePileEquilibrium(tiles, levelIndex, true);
+  // Only release the first 5 rows (row 0..4, ~35 fruits) onto the screen initially!
+  // Higher reserve rows (row >= 5) wait unseen above the top header and drop down row-by-row
+  // as each bottom row is cleared, leaving airy sky space at the top and letting the player
+  // clearly watch the whole pile cascade down one layer at a time!
+  state.maxVisibleRow = 4;
+  const initialScreenTiles = tiles.filter((t) => t.row <= state.maxVisibleRow);
+  solvePileEquilibrium(initialScreenTiles, levelIndex);
   for (const t of tiles) {
-    t.x = t.targetX;
-    t.y = t.targetY - 36; // crisp entry drop-in on level start
+    if (t.row <= state.maxVisibleRow) {
+      t.x = t.targetX;
+      t.y = t.targetY - 40; // crisp entry drop-in on level start
+    } else {
+      t.targetY = 60 - (t.row - state.maxVisibleRow) * 76;
+      t.y = t.targetY;
+    }
     t.vx = 0;
     t.vy = 0;
     t.rot = 0;
@@ -920,15 +930,43 @@ function solvePileEquilibrium(tileList, levelIndex = state.level) {
   }
 }
 
-function hasUnblockedPairOnScreen() {
-  const unblocked = visibleAliveTiles().filter((t) => !blocked(t) && !t.frozen);
-  const seen = new Set();
-  for (const t of unblocked) {
-    if (seen.has(t.kind)) return true;
-    for (const s of state.slot) {
-      if (s === t.kind) return true;
+function isUnblockedAtEquilibrium(tile, pool) {
+  if (tile.frozen > 0) return false;
+  const r1 = tile.physR || getFruitPhysR(tile.kind);
+  const floorY = getPileFloorY(tile.targetX, r1);
+  if (tile.targetY >= floorY - 6 && state.level > 0) return true;
+
+  for (const other of pool) {
+    if (other.id === tile.id || other.removed || other.falling) continue;
+    const dy = other.targetY - tile.targetY;
+    if (dy <= 14) continue;
+    const r2 = other.physR || getFruitPhysR(other.kind);
+    const sumR = r1 + r2;
+    const absDx = Math.abs(other.targetX - tile.targetX);
+    const dist = Math.hypot(other.targetX - tile.targetX, dy);
+    if ((dist <= sumR + 24 && absDx < sumR * 0.94) || absDx < sumR * 0.78) {
+      return false;
     }
-    seen.add(t.kind);
+  }
+  return true;
+}
+
+function hasUnblockedPairOnScreen() {
+  const pool = aliveTiles().filter((t) => t.row <= state.maxVisibleRow);
+  const unblocked = pool.filter((t) => isUnblockedAtEquilibrium(t, pool));
+  // If the top fruit in the chute (including any fruit currently sliding in) matches an unblocked fruit, we can clear immediately!
+  const pendingKinds = [...state.slot, ...state.falling.map((f) => f.kind)];
+  if (pendingKinds.length > 0) {
+    const topKind = pendingKinds[pendingKinds.length - 1];
+    if (unblocked.some((t) => t.kind === topKind)) return true;
+  }
+  // Or if two unblocked fruits on the board share the same kind (and at least 2 crate slots are free)
+  if (pendingKinds.length <= SLOT_LIMIT - 2) {
+    const seen = new Set();
+    for (const t of unblocked) {
+      if (seen.has(t.kind)) return true;
+      seen.add(t.kind);
+    }
   }
   return false;
 }
@@ -1046,35 +1084,63 @@ function blocked(tile) {
 }
 
 /**
- * Row-by-row gravity progression:
- * - On-screen fruits (y >= 140) always settle naturally into open valleys below them.
- * - Off-screen reserve rows waiting above the header (y < 140) are held back and ONLY drop down
- *   by one full row (every `cols` fruits picked, or if no unblocked pair remains on screen),
- *   so picking a single fruit never immediately floods the top of the screen with new fruits!
+ * Row-by-row gravity progression ("消完第一排，整体下滑一排"):
+ * - While the current bottom row on the V-trough floor still has fruits and there is at least
+ *   one reachable matching pair on screen, other fruits stay stably in place (leaving visible
+ *   empty slots in the bottom row as you clear it!).
+ * - As soon as the bottom row is cleared (or if no matching pair is reachable on screen, or `forceAll`),
+ *   `maxVisibleRow` advances by 1 and the entire fruit pile cascades down one full layer!
  */
 function settleColumns(forceAll = false) {
   const active = aliveTiles();
   if (!active.length) return;
 
-  const cols = LEVELS[state.level].cols || 7;
-  if (state.level === 0 || forceAll) {
+  if (state.level === 0) {
     solvePileEquilibrium(active, state.level);
     state.pileSettling = 45;
     return;
   }
 
-  // 1. Always settle currently visible on-screen fruits (y >= 140) so unsupported screen fruits drop cleanly
-  const onScreen = active.filter((t) => t.y >= 140);
-  solvePileEquilibrium(onScreen, state.level);
+  const cols = LEVELS[state.level].cols || 7;
+  const released = active.filter((t) => t.row <= state.maxVisibleRow);
+  const remainingOnFloor = released.filter((t) => {
+    const r1 = t.physR || getFruitPhysR(t.kind);
+    return t.targetY >= getPileFloorY(t.targetX, r1) - 18;
+  });
 
-  // 2. Only pull down the next reserve row from above the header when a full row's worth of fruits
-  //    has been picked (`rowClearedQuota >= cols`) or when screen fruits run low / lack a reachable pair
-  state.rowClearedQuota = (state.rowClearedQuota || 0) + 1;
-  if (state.rowClearedQuota >= cols || onScreen.length < cols * 2 || !hasUnblockedPairOnScreen()) {
-    state.rowClearedQuota = 0;
-    solvePileEquilibrium(active, state.level);
+  const needCascade =
+    forceAll ||
+    remainingOnFloor.length === 0 ||
+    !hasUnblockedPairOnScreen();
+
+  if (!needCascade) {
+    return;
   }
-  state.pileSettling = 45;
+
+  // Release reserve rows until we restore ~5 rows on screen (<= 35 fruits) and have a playable pair
+  let addedRows = 0;
+  while (
+    addedRows < 2 &&
+    active.some((t) => t.row > state.maxVisibleRow) &&
+    (addedRows === 0 || !hasUnblockedPairOnScreen() || active.filter((t) => t.row <= state.maxVisibleRow).length < cols * 4)
+  ) {
+    state.maxVisibleRow++;
+    addedRows++;
+    for (const t of active) {
+      if (t.row === state.maxVisibleRow && t.y < 130) {
+        t.y = 128 - (addedRows - 1) * 45;
+      }
+    }
+    const pool = active.filter((t) => t.row <= state.maxVisibleRow);
+    solvePileEquilibrium(pool, state.level);
+  }
+
+  if (addedRows === 0) {
+    const pool = active.filter((t) => t.row <= state.maxVisibleRow);
+    solvePileEquilibrium(pool, state.level);
+  }
+
+  state.pileSettling = 48;
 }
 
 function startLevel(index) {
@@ -1096,7 +1162,6 @@ function startLevel(index) {
   state.blockArcs = [];
   state.boardShake = 0;
   state.pileSettling = 36;
-  state.rowClearedQuota = 0;
   state.running = true;
   writeSave();
   hideOverlay();
@@ -1144,6 +1209,31 @@ function shatterIceShell(tile) {
   });
 }
 
+function dropBlockedFruitIntoGap(tile) {
+  const r1 = tile.physR || getFruitPhysR(tile.kind);
+  const others = state.tiles.filter(
+    (o) => o.id !== tile.id && !o.removed && !o.falling && o.row <= state.maxVisibleRow
+  );
+  let bestY = getPileFloorY(tile.targetX, r1);
+  for (const p of others) {
+    if (p.targetY <= tile.targetY + 6) continue;
+    const minDist = r1 + (p.physR || 31) + 8;
+    const dx = Math.abs(tile.targetX - p.targetX);
+    if (dx < minDist) {
+      const dy = Math.sqrt(minDist * minDist - dx * dx) + 6;
+      const candY = p.targetY - dy;
+      if (candY < bestY) bestY = candY;
+    }
+  }
+  const dropDist = Math.round(bestY - tile.targetY);
+  if (dropDist >= 8) {
+    tile.targetY = Math.round(bestY);
+    state.pileSettling = Math.max(state.pileSettling, 28);
+    return dropDist;
+  }
+  return 0;
+}
+
 function pickTile(tile) {
   if (!state.running) return;
   if (state.slot.length + state.falling.length >= SLOT_LIMIT) {
@@ -1160,7 +1250,8 @@ function pickTile(tile) {
   if (blockers.length) {
     Audio.play("locked");
     Platform.vibrate("medium");
-    const blocker = blockers[0];
+    const droppedGap = dropBlockedFruitIntoGap(tile);
+    const blocker = findBlockingTile(tile) || blockers[0];
 
     // Apply a real physical downward/lateral nudge against the blocking fruit below
     const dx = blocker.x - tile.x;
@@ -1182,18 +1273,18 @@ function pickTile(tile) {
 
     state.blockArcs.push({
       x1: tile.x,
-      y1: tile.y,
+      y1: tile.targetY,
       x2: blocker.x,
       y2: blocker.y,
       cx: (tile.x + blocker.x) / 2,
-      cy: (tile.y + blocker.y) / 2,
+      cy: (tile.targetY + blocker.y) / 2,
       life: 26,
       maxLife: 26,
     });
     state.texts.push({
       x: tile.x,
-      y: Math.max(155, tile.y - 42),
-      text: "被下方挡住!",
+      y: Math.max(155, tile.targetY - 42),
+      text: droppedGap >= 8 ? "滑落卡住!" : "被下方挡住!",
       color: "#fff5f5",
       stroke: "#a8130d",
       life: 30,
@@ -1590,6 +1681,7 @@ function useShuffle() {
     }
     list.forEach((t, i) => {
       t.kind = kinds[i];
+      t.physR = getFruitPhysR(t.kind);
       t.scale = 1.24;
       t.shake = 10;
     });
