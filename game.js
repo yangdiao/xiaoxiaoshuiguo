@@ -585,6 +585,7 @@ const state = {
   boardShake: 0,
   comboFlash: 0,
   pileSettling: 0,
+  rowClearedQuota: 0,
   running: false,
   modal: null,
   homeMenu: null,
@@ -615,15 +616,15 @@ function getFruitPhysR(kind) {
 
 /**
  * Invisible V-trough floor supporting waiting fruits on the board:
- * Kept ~46px above the white V-funnel ice slope (and capped at y <= 872 - physR in the center)
- * so there is a clean, visible ice runway between the waiting fruit pile and the wooden crate mouth.
+ * Sits high above the V-funnel ice slope (y = 668..768) so there is a wide, airy ice runway
+ * (~190px in the center, ~140px on the sides) above the chute mouth, and ~7 rows on screen instead of a crammed wall.
  */
 function getPileFloorY(x, physR = 31) {
-  const clampedX = Math.max(46, Math.min(W - 46, x));
-  if (clampedX < 252) return 724 + (clampedX / 252) * 144 - physR;
-  if (clampedX > 468) return 724 + ((720 - clampedX) / 252) * 144 - physR;
-  const norm = (clampedX - 360) / 108;
-  return 868 + norm * norm * 4 - physR;
+  const clampedX = Math.max(48, Math.min(W - 48, x));
+  if (clampedX < 280) return 668 + (clampedX / 280) * 96 - physR;
+  if (clampedX > 440) return 668 + ((720 - clampedX) / 280) * 96 - physR;
+  const norm = (clampedX - 360) / 80;
+  return 768 - (1 - norm * norm) * 6 - physR;
 }
 
 function buildPileLayout(levelIndex) {
@@ -726,10 +727,10 @@ function buildPileLayout(levelIndex) {
     const physR = getFruitPhysR(kind);
     let restY = getPileFloorY(x, physR);
     for (const p of placed) {
-      const minDist = physR + (p.physR || 31) + 2;
+      const minDist = physR + (p.physR || 31) + 14;
       const dx = Math.abs(x - p.x);
       if (dx < minDist) {
-        const dy = Math.sqrt(minDist * minDist - dx * dx);
+        const dy = Math.sqrt(minDist * minDist - dx * dx) + 12;
         const candidateY = p.targetY - dy;
         if (candidateY < restY) {
           restY = candidateY;
@@ -796,20 +797,20 @@ function visibleAliveTiles() {
  * single-shoulder arc sliding until it rests on the V-trough floor or in a stable 2-point V-valley.
  */
 function settleOneFruit(startX, physR, placed) {
-  const minX = 48;
-  const maxX = W - 48;
+  const minX = 52;
+  const maxX = W - 52;
   let x = Math.max(minX, Math.min(maxX, startX));
 
-  for (let step = 0; step < 4; step++) {
-    // 1. Drop straight down at current x until hitting V-slope floor or highest lower fruit
+  for (let step = 0; step < 3; step++) {
+    // 1. Drop straight down at current x until hitting V-trough floor or highest lower fruit (with airy 12px breathing room)
     let y = getPileFloorY(x, physR);
     let primary = null;
     for (let i = 0; i < placed.length; i++) {
       const p = placed[i];
-      const minDist = physR + (p.physR || 31) + 2;
+      const minDist = physR + (p.physR || 31) + 14;
       const dx = Math.abs(x - p.targetX);
       if (dx < minDist) {
-        const dy = Math.sqrt(minDist * minDist - dx * dx);
+        const dy = Math.sqrt(minDist * minDist - dx * dx) + 12;
         const candY = p.targetY - dy;
         if (candY < y) {
           y = candY;
@@ -820,19 +821,19 @@ function settleOneFruit(startX, physR, placed) {
 
     if (!primary) return { x: Math.round(x), y: Math.round(y) };
 
-    // 2. Check all fruits in physical contact at (x, y)
+    // 2. Check all fruits supporting at (x, y)
     let leftSup = null;
     let rightSup = null;
     for (let i = 0; i < placed.length; i++) {
       const p = placed[i];
-      const minDist = physR + (p.physR || 31) + 2;
-      const dx = x - p.targetX; // positive = fruit is to the RIGHT of supporter p
+      const minDist = physR + (p.physR || 31) + 14;
+      const dx = x - p.targetX;
       const absDx = Math.abs(dx);
       if (absDx < minDist) {
-        const dy = Math.sqrt(minDist * minDist - absDx * absDx);
-        if (Math.abs(y - (p.targetY - dy)) <= 2.5) {
-          if (dx > 7) leftSup = p;
-          else if (dx < -7) rightSup = p;
+        const dy = Math.sqrt(minDist * minDist - absDx * absDx) + 12;
+        if (Math.abs(y - (p.targetY - dy)) <= 3) {
+          if (dx > 9) leftSup = p;
+          else if (dx < -9) rightSup = p;
           else {
             leftSup = p;
             rightSup = p;
@@ -841,28 +842,27 @@ function settleOneFruit(startX, physR, placed) {
       }
     }
 
-    // Stable if supported on both sides (2-point V-pocket) or balanced dead-center (±7px)
     if (leftSup && rightSup) {
       return { x: Math.round(x), y: Math.round(y) };
     }
 
-    // 3. Perched on a single shoulder! Roll down that curved shoulder toward the open side
+    // 3. Perched on a single shoulder: roll gently into the adjacent valley
     const slideDir = leftSup ? 1 : -1;
     let rolledX = x;
     let rolledY = y;
     let hitSecondSupport = false;
 
-    for (let s = 4; s <= 56; s += 4) {
+    for (let s = 4; s <= 48; s += 4) {
       const nx = Math.max(minX, Math.min(maxX, x + slideDir * s));
       if (nx === rolledX) break;
 
       let reqY = getPileFloorY(nx, physR);
       for (let i = 0; i < placed.length; i++) {
         const p = placed[i];
-        const minDist = physR + (p.physR || 31) + 2;
+        const minDist = physR + (p.physR || 31) + 14;
         const dx = Math.abs(nx - p.targetX);
         if (dx < minDist) {
-          const dy = Math.sqrt(minDist * minDist - dx * dx);
+          const dy = Math.sqrt(minDist * minDist - dx * dx) + 12;
           const candY = p.targetY - dy;
           if (candY < reqY) reqY = candY;
         }
@@ -877,7 +877,7 @@ function settleOneFruit(startX, physR, placed) {
       }
     }
 
-    if (rolledY - y >= 7) {
+    if (rolledY - y >= 10) {
       x = rolledX;
       if (hitSecondSupport) {
         return { x: Math.round(rolledX), y: Math.round(rolledY) };
@@ -901,7 +901,7 @@ function solvePileEquilibrium(tileList, levelIndex = state.level) {
       let restY = Math.round(getPileFloorY(t.targetX, physR));
       for (const p of placed) {
         if (Math.abs(t.targetX - p.targetX) < 30) {
-          restY = Math.min(restY, Math.round(p.targetY - physR * 2.15));
+          restY = Math.min(restY, Math.round(p.targetY - physR * 2.25));
         }
       }
       t.targetY = restY;
@@ -910,20 +910,27 @@ function solvePileEquilibrium(tileList, levelIndex = state.level) {
     return;
   }
 
-  // Two convergence passes ensure that if a lower fruit rolls off a shoulder, the fruit above it follows immediately
-  for (let pass = 0; pass < 2; pass++) {
-    let changed = 0;
-    const sorted = tileList.slice().sort((a, b) => b.targetY - a.targetY || a.id - b.id);
-    const placed = [];
-    for (const t of sorted) {
-      const pos = settleOneFruit(t.targetX || t.x, t.physR || getFruitPhysR(t.kind), placed);
-      if (pos.x !== t.targetX || pos.y !== t.targetY) changed++;
-      t.targetX = pos.x;
-      t.targetY = pos.y;
-      placed.push(t);
-    }
-    if (changed === 0) break;
+  const sorted = tileList.slice().sort((a, b) => b.targetY - a.targetY || a.id - b.id);
+  const placed = [];
+  for (const t of sorted) {
+    const pos = settleOneFruit(t.targetX || t.x, t.physR || getFruitPhysR(t.kind), placed);
+    t.targetX = pos.x;
+    t.targetY = pos.y;
+    placed.push(t);
   }
+}
+
+function hasUnblockedPairOnScreen() {
+  const unblocked = visibleAliveTiles().filter((t) => !blocked(t) && !t.frozen);
+  const seen = new Set();
+  for (const t of unblocked) {
+    if (seen.has(t.kind)) return true;
+    for (const s of state.slot) {
+      if (s === t.kind) return true;
+    }
+    seen.add(t.kind);
+  }
+  return false;
 }
 
 /**
@@ -1015,8 +1022,8 @@ function findBlockingTiles(tile) {
     const absDx = Math.abs(dx);
     const dist = Math.hypot(dx, dy);
 
-    // 1. Direct physical support underneath (within actual fruit radii contact + 4px margin)
-    if (dist <= sumR + 5 && absDx < sumR * 0.92) {
+    // 1. Direct physical support underneath (including airy 14px cushion)
+    if (dist <= sumR + 24 && absDx < sumR * 0.94) {
       directSupports.push({ tile: other, dist, dy });
     } else if (absDx < sumR * 0.78) {
       // 2. Directly in the vertical drop corridor below `tile`
@@ -1038,9 +1045,35 @@ function blocked(tile) {
   return findBlockingTile(tile) !== null;
 }
 
-function settleColumns() {
+/**
+ * Row-by-row gravity progression:
+ * - On-screen fruits (y >= 140) always settle naturally into open valleys below them.
+ * - Off-screen reserve rows waiting above the header (y < 140) are held back and ONLY drop down
+ *   by one full row (every `cols` fruits picked, or if no unblocked pair remains on screen),
+ *   so picking a single fruit never immediately floods the top of the screen with new fruits!
+ */
+function settleColumns(forceAll = false) {
   const active = aliveTiles();
-  solvePileEquilibrium(active, state.level);
+  if (!active.length) return;
+
+  const cols = LEVELS[state.level].cols || 7;
+  if (state.level === 0 || forceAll) {
+    solvePileEquilibrium(active, state.level);
+    state.pileSettling = 45;
+    return;
+  }
+
+  // 1. Always settle currently visible on-screen fruits (y >= 140) so unsupported screen fruits drop cleanly
+  const onScreen = active.filter((t) => t.y >= 140);
+  solvePileEquilibrium(onScreen, state.level);
+
+  // 2. Only pull down the next reserve row from above the header when a full row's worth of fruits
+  //    has been picked (`rowClearedQuota >= cols`) or when screen fruits run low / lack a reachable pair
+  state.rowClearedQuota = (state.rowClearedQuota || 0) + 1;
+  if (state.rowClearedQuota >= cols || onScreen.length < cols * 2 || !hasUnblockedPairOnScreen()) {
+    state.rowClearedQuota = 0;
+    solvePileEquilibrium(active, state.level);
+  }
   state.pileSettling = 45;
 }
 
@@ -1063,6 +1096,7 @@ function startLevel(index) {
   state.blockArcs = [];
   state.boardShake = 0;
   state.pileSettling = 36;
+  state.rowClearedQuota = 0;
   state.running = true;
   writeSave();
   hideOverlay();
@@ -1412,7 +1446,7 @@ function returnSlotFruitsToBoard(count) {
   taken.forEach((kind, i) => {
     const c = (i * 2 + 1) % cols;
     const x = colMinX + c * colStep;
-    const y = 640 - i * 36;
+    const y = 560 - i * 36;
     state.tiles.push({
       id: state.tiles.length + i + 1000,
       kind,
@@ -1439,7 +1473,7 @@ function returnSlotFruitsToBoard(count) {
       scaleY: 0.88,
     });
   });
-  settleColumns();
+  settleColumns(true);
 }
 
 function spendOrGrant(toolKey, label, effect) {
@@ -1531,7 +1565,7 @@ function useShake() {
       t.scaleX = 1.14;
       t.scaleY = 0.86;
     });
-    settleColumns();
+    settleColumns(true);
     state.texts.push({
       x: W / 2,
       y: 520,
