@@ -586,6 +586,8 @@ const state = {
   comboFlash: 0,
   pileSettling: 0,
   maxVisibleRow: 6,
+  lastFrameAt: 0,
+  dt: 1,
   running: false,
   modal: null,
   homeMenu: null,
@@ -976,6 +978,7 @@ function hasUnblockedPairOnScreen() {
  */
 function stepPilePhysics(tileList) {
   if (state.pileSettling <= 0) return;
+  const dt = state.dt || 1;
   let anyMoving = false;
 
   for (let i = 0; i < tileList.length; i++) {
@@ -987,18 +990,19 @@ function stepPilePhysics(tileList) {
       anyMoving = true;
 
       // Smooth lateral roll toward valley pocket
-      t.vx = dx * 0.24;
+      const lerpX = 1 - Math.pow(1 - 0.28, dt);
+      t.vx = dx * lerpX;
       t.x += t.vx;
       if (Math.abs(dx) > 1.2) {
         t.rot = Math.max(-0.42, Math.min(0.42, (t.rot || 0) + (t.vx / t.r) * 0.65));
       } else {
-        t.rot = (t.rot || 0) * 0.85;
+        t.rot = (t.rot || 0) * Math.pow(0.85, dt);
       }
 
-      // Gravity acceleration downward toward targetY
+      // Gravity acceleration downward toward targetY (snappy 60Hz baseline scaled by dt)
       if (dy > 0) {
-        t.vy = Math.min(18, (t.vy || 0) + 1.35);
-        t.y += t.vy;
+        t.vy = Math.min(22, (t.vy || 0) + 1.75 * dt);
+        t.y += t.vy * dt;
         if (t.y >= t.targetY) {
           const impactSpeed = t.vy;
           t.y = t.targetY;
@@ -1008,10 +1012,10 @@ function stepPilePhysics(tileList) {
             t.scaleY = 1 - squash;
           }
           t.vy = -impactSpeed * 0.18;
-          if (Math.abs(t.vy) < 1.1) t.vy = 0;
+          if (Math.abs(t.vy) < 1.2) t.vy = 0;
         }
       } else {
-        t.y += dy * 0.32;
+        t.y += dy * (1 - Math.pow(1 - 0.35, dt));
         t.vy = 0;
       }
     } else {
@@ -1019,13 +1023,13 @@ function stepPilePhysics(tileList) {
       t.y = t.targetY;
       t.vx = 0;
       t.vy = 0;
-      t.rot = (t.rot || 0) * 0.85;
+      t.rot = (t.rot || 0) * Math.pow(0.85, dt);
       if (Math.abs(t.rot) < 0.01) t.rot = 0;
     }
   }
 
   if (anyMoving) {
-    state.pileSettling = Math.max(state.pileSettling - 1, 2);
+    state.pileSettling = Math.max(state.pileSettling - dt, 2);
   } else {
     state.pileSettling = 0;
   }
@@ -1323,15 +1327,15 @@ function pickTile(tile) {
     kind: tile.kind,
     x: tile.x,
     y: tile.y,
-    vx: inCenterThroat ? (W / 2 - tile.x) * 0.14 : 0,
-    vy: 3.2,
-    speed: 7.5,
+    vx: inCenterThroat ? (W / 2 - tile.x) * 0.16 : 0,
+    vy: 5.2,
+    speed: 10.5,
     r: 35,
     phase: inCenterThroat ? "chute" : "dropToSlope",
     tx: dest.x,
     ty: dest.y,
     rot: tile.rot || 0,
-    vrot: (tile.x < W / 2 ? 1 : -1) * 0.08,
+    vrot: (tile.x < W / 2 ? 1 : -1) * 0.1,
     scaleX: 0.94,
     scaleY: 1.06,
   });
@@ -1342,11 +1346,11 @@ function pickTile(tile) {
 
 function updateFalling() {
   if (!state.falling.length) return;
+  const dt = state.dt || 1;
   let entered = false;
 
   // Tangent unit vector of the V-slope: dx = 304, dy = 190 -> length = 358.5
   const slopeCos = 0.848;
-  const slopeSin = 0.53;
 
   for (let i = state.falling.length - 1; i >= 0; i--) {
     const f = state.falling[i];
@@ -1356,49 +1360,51 @@ function updateFalling() {
     f.ty = dest.y;
 
     // Recover elastic squash/stretch toward 1
-    f.scaleX += (1 - (f.scaleX || 1)) * 0.25;
-    f.scaleY += (1 - (f.scaleY || 1)) * 0.25;
+    const recover = 1 - Math.pow(1 - 0.28, dt);
+    f.scaleX += (1 - (f.scaleX || 1)) * recover;
+    f.scaleY += (1 - (f.scaleY || 1)) * recover;
 
     if (f.phase === "dropToSlope") {
       // Phase 1: Free-fall straight down under gravity until touching the V-funnel ice slope
-      f.vy = Math.min(20, f.vy + 1.45);
-      f.x += f.vx;
-      f.y += f.vy;
-      f.rot += f.vrot * 0.6;
+      f.vy = Math.min(26, f.vy + 1.95 * dt);
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+      f.rot += f.vrot * 0.65 * dt;
 
       const slopeSurfaceY = getSlopeY(f.x) - f.r * 0.92;
-      if (Math.abs(f.x - W / 2) <= 46) {
+      if (Math.abs(f.x - W / 2) <= 46 && f.y >= 880) {
         f.phase = "chute";
-        f.speed = Math.max(9, f.vy);
+        f.speed = Math.max(12, f.vy);
       } else if (f.y >= slopeSurfaceY) {
         f.y = slopeSurfaceY;
         f.phase = "slideSlope";
         // Convert downward impact momentum into tangential rolling speed along the V-slope
-        f.speed = Math.max(8.5, f.vy * 0.82);
+        f.speed = Math.max(11.5, f.vy * 0.88);
         f.scaleX = 1.12;
         f.scaleY = 0.88;
       }
     } else if (f.phase === "slideSlope") {
       // Phase 2: Roll smoothly along the V-funnel ice slope toward the center throat (x = 360)
       const dir = f.x < W / 2 ? 1 : -1;
-      f.speed = Math.min(22, f.speed + 1.05); // gravity acceleration along the 32° ice slope
-      f.x += dir * f.speed * slopeCos;
+      f.speed = Math.min(28, f.speed + 1.45 * dt); // brisk gravity acceleration along the 32° ice slope
+      const stepDist = f.speed * dt;
+      f.x += dir * stepDist * slopeCos;
       // Keep fruit center tangent to the ice slope surface
       f.y = getSlopeY(f.x) - f.r * 0.92;
       // Realistic rolling angular velocity (dTheta = ds / r)
-      f.rot += (dir * f.speed) / f.r;
+      f.rot += (dir * stepDist) / f.r;
 
       if ((dir === 1 && f.x >= 322) || (dir === -1 && f.x <= 398)) {
         f.phase = "chute";
-        f.vy = Math.max(10.5, f.speed * 0.78);
+        f.vy = Math.max(13.5, f.speed * 0.82);
         f.vrot = dir * 0.16;
       }
     } else {
       // Phase 3: Curve smoothly into the vertical chute (x = 360) and accelerate into the target crate
-      f.x += (W / 2 - f.x) * 0.36;
-      f.vy = Math.min(24, (f.vy || 10) + 1.55);
-      f.y += f.vy;
-      f.rot += f.vrot * 0.75;
+      f.x += (W / 2 - f.x) * (1 - Math.pow(1 - 0.42, dt));
+      f.vy = Math.min(28, (f.vy || 13) + 2.1 * dt);
+      f.y += f.vy * dt;
+      f.rot += f.vrot * 0.75 * dt;
       // Subtle vertical stretch at high fall speed
       if (f.vy > 14 && f.y < f.ty - 30) {
         f.scaleX = 0.93;
@@ -3356,8 +3362,17 @@ function scheduleNextFrame(cb) {
 }
 
 function frame() {
-  updateFalling();
+  const now = nowMs();
+  if (state.lastFrameAt > 0) {
+    const elapsed = now - state.lastFrameAt;
+    // Normalize to 60fps baseline (16.667ms = 1.0); clamp to [0.35, 2.5] to guard against background tab pauses
+    state.dt = Math.max(0.35, Math.min(2.5, elapsed / 16.667));
+  } else {
+    state.dt = 1;
+  }
+  state.lastFrameAt = now;
 
+  updateFalling();
   ctx.save();
   if (canvas.width !== W || canvas.height !== H) {
     const fullSky = ctx.createLinearGradient(0, 0, 0, canvas.height);
