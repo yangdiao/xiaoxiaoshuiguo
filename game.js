@@ -1212,45 +1212,6 @@ function shatterIceShell(tile) {
   });
 }
 
-function dropBlockedFruitIntoGap(tile) {
-  const r1 = tile.physR || getFruitPhysR(tile.kind);
-  const others = state.tiles.filter(
-    (o) => o.id !== tile.id && !o.removed && !o.falling && o.row <= state.maxVisibleRow && o.targetY > tile.targetY + 6
-  );
-
-  // Search current X and small lateral offsets (±28px) so a fruit bridging a gap can slip down into the open pocket below
-  let bestX = tile.targetX;
-  let bestY = tile.targetY;
-  const offsets = [0, -8, 8, -16, 16, -24, 24];
-
-  for (const off of offsets) {
-    const candX = Math.max(52, Math.min(W - 52, tile.targetX + off));
-    let y = getPileFloorY(candX, r1);
-    for (const p of others) {
-      const minDist = (r1 + (p.physR || 31)) * 0.94;
-      const dx = Math.abs(candX - p.targetX);
-      if (dx < minDist) {
-        const dy = Math.sqrt(minDist * minDist - dx * dx) + 2;
-        const candY = p.targetY - dy;
-        if (candY < y) y = candY;
-      }
-    }
-    if (y - Math.abs(off) * 0.3 > bestY) {
-      bestY = y;
-      bestX = candX;
-    }
-  }
-
-  const dropDist = Math.round(bestY - tile.targetY);
-  if (dropDist >= 8) {
-    tile.targetX = Math.round(bestX);
-    tile.targetY = Math.round(bestY);
-    state.pileSettling = Math.max(state.pileSettling, 28);
-    return dropDist;
-  }
-  return 0;
-}
-
 function pickTile(tile) {
   if (!state.running) return;
   if (state.slot.length + state.falling.length >= SLOT_LIMIT) {
@@ -1267,8 +1228,7 @@ function pickTile(tile) {
   if (blockers.length) {
     Audio.play("locked");
     Platform.vibrate("medium");
-    const droppedGap = dropBlockedFruitIntoGap(tile);
-    const blocker = findBlockingTile(tile) || blockers[0];
+    const blocker = blockers[0];
 
     // Apply a real physical downward/lateral nudge against the blocking fruit below
     const dx = blocker.x - tile.x;
@@ -1289,19 +1249,19 @@ function pickTile(tile) {
     });
 
     state.blockArcs.push({
-      x1: tile.targetX,
-      y1: tile.targetY,
+      x1: tile.x,
+      y1: tile.y,
       x2: blocker.x,
       y2: blocker.y,
-      cx: (tile.targetX + blocker.x) / 2,
-      cy: (tile.targetY + blocker.y) / 2,
+      cx: (tile.x + blocker.x) / 2,
+      cy: (tile.y + blocker.y) / 2,
       life: 26,
       maxLife: 26,
     });
     state.texts.push({
       x: tile.x,
-      y: Math.max(155, tile.targetY - 42),
-      text: droppedGap >= 8 ? "滑落卡住!" : "被下方挡住!",
+      y: Math.max(155, tile.y - 42),
+      text: "被下方挡住!",
       color: "#fff5f5",
       stroke: "#a8130d",
       life: 30,
