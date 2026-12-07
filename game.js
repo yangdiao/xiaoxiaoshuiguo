@@ -990,7 +990,7 @@ function stepPilePhysics(tileList) {
       anyMoving = true;
 
       // Smooth lateral roll toward valley pocket
-      const lerpX = 1 - Math.pow(1 - 0.28, dt);
+      const lerpX = 1 - Math.pow(1 - 0.22, dt);
       t.vx = dx * lerpX;
       t.x += t.vx;
       if (Math.abs(dx) > 1.2) {
@@ -1001,7 +1001,7 @@ function stepPilePhysics(tileList) {
 
       // Gravity acceleration downward toward targetY (snappy 60Hz baseline scaled by dt)
       if (dy > 0) {
-        t.vy = Math.min(22, (t.vy || 0) + 1.75 * dt);
+        t.vy = Math.min(16, (t.vy || 0) + 1.25 * dt);
         t.y += t.vy * dt;
         if (t.y >= t.targetY) {
           const impactSpeed = t.vy;
@@ -1327,9 +1327,9 @@ function pickTile(tile) {
     kind: tile.kind,
     x: tile.x,
     y: tile.y,
-    vx: inCenterThroat ? (W / 2 - tile.x) * 0.16 : 0,
-    vy: 5.2,
-    speed: 10.5,
+    vx: inCenterThroat ? (W / 2 - tile.x) * 0.14 : 0,
+    vy: 3.4,
+    speed: 7.5,
     r: 35,
     phase: inCenterThroat ? "chute" : "dropToSlope",
     tx: dest.x,
@@ -1366,27 +1366,27 @@ function updateFalling() {
 
     if (f.phase === "dropToSlope") {
       // Phase 1: Free-fall straight down under gravity until touching the V-funnel ice slope
-      f.vy = Math.min(26, f.vy + 1.95 * dt);
+      f.vy = Math.min(19, f.vy + 1.35 * dt);
       f.x += f.vx * dt;
       f.y += f.vy * dt;
-      f.rot += f.vrot * 0.65 * dt;
+      f.rot += f.vrot * 0.6 * dt;
 
       const slopeSurfaceY = getSlopeY(f.x) - f.r * 0.92;
       if (Math.abs(f.x - W / 2) <= 46 && f.y >= 880) {
         f.phase = "chute";
-        f.speed = Math.max(12, f.vy);
+        f.speed = Math.max(9, f.vy);
       } else if (f.y >= slopeSurfaceY) {
         f.y = slopeSurfaceY;
         f.phase = "slideSlope";
         // Convert downward impact momentum into tangential rolling speed along the V-slope
-        f.speed = Math.max(11.5, f.vy * 0.88);
+        f.speed = Math.max(8.2, f.vy * 0.8);
         f.scaleX = 1.12;
         f.scaleY = 0.88;
       }
     } else if (f.phase === "slideSlope") {
       // Phase 2: Roll smoothly along the V-funnel ice slope toward the center throat (x = 360)
       const dir = f.x < W / 2 ? 1 : -1;
-      f.speed = Math.min(28, f.speed + 1.45 * dt); // brisk gravity acceleration along the 32° ice slope
+      f.speed = Math.min(20, f.speed + 0.95 * dt); // smooth gravity acceleration along the 32° ice slope
       const stepDist = f.speed * dt;
       f.x += dir * stepDist * slopeCos;
       // Keep fruit center tangent to the ice slope surface
@@ -1396,13 +1396,13 @@ function updateFalling() {
 
       if ((dir === 1 && f.x >= 322) || (dir === -1 && f.x <= 398)) {
         f.phase = "chute";
-        f.vy = Math.max(13.5, f.speed * 0.82);
+        f.vy = Math.max(10, f.speed * 0.78);
         f.vrot = dir * 0.16;
       }
     } else {
       // Phase 3: Curve smoothly into the vertical chute (x = 360) and accelerate into the target crate
-      f.x += (W / 2 - f.x) * (1 - Math.pow(1 - 0.42, dt));
-      f.vy = Math.min(28, (f.vy || 13) + 2.1 * dt);
+      f.x += (W / 2 - f.x) * (1 - Math.pow(1 - 0.36, dt));
+      f.vy = Math.min(22, (f.vy || 10) + 1.45 * dt);
       f.y += f.vy * dt;
       f.rot += f.vrot * 0.75 * dt;
       // Subtle vertical stretch at high fall speed
