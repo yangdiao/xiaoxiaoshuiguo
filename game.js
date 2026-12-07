@@ -1040,29 +1040,33 @@ function findBlockingTiles(tile) {
   const directSupports = [];
   const corridorBlockers = [];
   const r1 = tile.physR || getFruitPhysR(tile.kind);
-  const floorY = getPileFloorY(tile.x, r1);
-  const onSlopeFloor = tile.y >= floorY - 6;
+  const tx = tile.targetX || tile.x;
+  const ty = tile.targetY || tile.y;
+  const floorY = getPileFloorY(tx, r1);
+  const onSlopeFloor = ty >= floorY - 6;
 
-  // Bottom-row fruits resting on the V-trough floor have a clear 46px drop gap onto the ice slope below,
+  // Bottom-row fruits resting on the V-trough floor have a clear drop gap onto the ice slope below,
   // so they can always drop onto the slope and roll into the chute!
   if (onSlopeFloor && state.level > 0) {
     return [];
   }
 
   for (const other of state.tiles) {
-    if (other.id === tile.id || other.removed || other.falling) continue;
-    const dy = other.y - tile.y;
+    if (other.id === tile.id || other.removed || other.falling || other.row > state.maxVisibleRow) continue;
+    const ox = other.targetX || other.x;
+    const oy = other.targetY || other.y;
+    const dy = oy - ty;
     if (dy <= 14) continue;
     const r2 = other.physR || getFruitPhysR(other.kind);
     const sumR = r1 + r2;
-    const dx = other.x - tile.x;
+    const dx = ox - tx;
     const absDx = Math.abs(dx);
     const dist = Math.hypot(dx, dy);
 
-    // 1. Direct physical support underneath (including airy 14px cushion)
-    if (dist <= sumR + 24 && absDx < sumR * 0.94) {
+    // 1. Direct physical support underneath (touching or nearly touching)
+    if (dist <= sumR + 18 && absDx < sumR * 0.86) {
       directSupports.push({ tile: other, dist, dy });
-    } else if (absDx < sumR * 0.78) {
+    } else if (absDx < sumR * 0.72) {
       // 2. Directly in the vertical drop corridor below `tile`
       corridorBlockers.push({ tile: other, dist, dy });
     }
@@ -1211,21 +1215,35 @@ function shatterIceShell(tile) {
 function dropBlockedFruitIntoGap(tile) {
   const r1 = tile.physR || getFruitPhysR(tile.kind);
   const others = state.tiles.filter(
-    (o) => o.id !== tile.id && !o.removed && !o.falling && o.row <= state.maxVisibleRow
+    (o) => o.id !== tile.id && !o.removed && !o.falling && o.row <= state.maxVisibleRow && o.targetY > tile.targetY + 6
   );
-  let bestY = getPileFloorY(tile.targetX, r1);
-  for (const p of others) {
-    if (p.targetY <= tile.targetY + 6) continue;
-    const minDist = r1 + (p.physR || 31) + 8;
-    const dx = Math.abs(tile.targetX - p.targetX);
-    if (dx < minDist) {
-      const dy = Math.sqrt(minDist * minDist - dx * dx) + 6;
-      const candY = p.targetY - dy;
-      if (candY < bestY) bestY = candY;
+
+  // Search current X and small lateral offsets (±28px) so a fruit bridging a gap can slip down into the open pocket below
+  let bestX = tile.targetX;
+  let bestY = tile.targetY;
+  const offsets = [0, -8, 8, -16, 16, -24, 24];
+
+  for (const off of offsets) {
+    const candX = Math.max(52, Math.min(W - 52, tile.targetX + off));
+    let y = getPileFloorY(candX, r1);
+    for (const p of others) {
+      const minDist = (r1 + (p.physR || 31)) * 0.94;
+      const dx = Math.abs(candX - p.targetX);
+      if (dx < minDist) {
+        const dy = Math.sqrt(minDist * minDist - dx * dx) + 2;
+        const candY = p.targetY - dy;
+        if (candY < y) y = candY;
+      }
+    }
+    if (y - Math.abs(off) * 0.3 > bestY) {
+      bestY = y;
+      bestX = candX;
     }
   }
+
   const dropDist = Math.round(bestY - tile.targetY);
   if (dropDist >= 8) {
+    tile.targetX = Math.round(bestX);
     tile.targetY = Math.round(bestY);
     state.pileSettling = Math.max(state.pileSettling, 28);
     return dropDist;
@@ -1271,11 +1289,11 @@ function pickTile(tile) {
     });
 
     state.blockArcs.push({
-      x1: tile.x,
+      x1: tile.targetX,
       y1: tile.targetY,
       x2: blocker.x,
       y2: blocker.y,
-      cx: (tile.x + blocker.x) / 2,
+      cx: (tile.targetX + blocker.x) / 2,
       cy: (tile.targetY + blocker.y) / 2,
       life: 26,
       maxLife: 26,
