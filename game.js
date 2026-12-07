@@ -783,17 +783,106 @@ function visibleAliveTiles() {
 }
 
 /**
- * Computes deterministic static equilibrium positions (targetX, targetY) for all active fruits:
- * - Bottom-up gravity packing into the lowest available physical valley (or V-trough floor).
- * - Iterative lateral overlap relaxation so no two circles overlap and fruits never jitter at rest.
+ * Settles a single fruit from `startX` by alternating vertical gravity drop and
+ * single-shoulder arc sliding until it rests on the V-trough floor or in a stable 2-point V-valley.
  */
-function solvePileEquilibrium(tileList, levelIndex = state.level, isInit = false) {
+function settleOneFruit(startX, r, placed) {
+  const minDist = r * 1.92; // 76.8px contact distance
+  const minX = 52;
+  const maxX = W - 52;
+  let x = Math.max(minX, Math.min(maxX, startX));
+
+  for (let step = 0; step < 4; step++) {
+    // 1. Drop straight down at current x until hitting floor or highest lower fruit
+    let y = getPileFloorY(x, r);
+    let primary = null;
+    for (let i = 0; i < placed.length; i++) {
+      const p = placed[i];
+      const dx = Math.abs(x - p.targetX);
+      if (dx < minDist) {
+        const dy = Math.sqrt(minDist * minDist - dx * dx);
+        const candY = p.targetY - dy;
+        if (candY < y) {
+          y = candY;
+          primary = p;
+        }
+      }
+    }
+
+    if (!primary) return { x: Math.round(x), y: Math.round(y) };
+
+    // 2. Check all fruits in physical contact at (x, y)
+    let leftSup = null;
+    let rightSup = null;
+    for (let i = 0; i < placed.length; i++) {
+      const p = placed[i];
+      const dx = x - p.targetX; // positive = fruit is to the RIGHT of supporter p
+      const absDx = Math.abs(dx);
+      if (absDx < minDist) {
+        const dy = Math.sqrt(minDist * minDist - absDx * absDx);
+        if (Math.abs(y - (p.targetY - dy)) <= 2.5) {
+          if (dx > 8) leftSup = p;
+          else if (dx < -8) rightSup = p;
+          else {
+            leftSup = p;
+            rightSup = p;
+          }
+        }
+      }
+    }
+
+    // Stable if supported on both sides (2-point V-pocket) or balanced dead-center (±8px)
+    if (leftSup && rightSup) {
+      return { x: Math.round(x), y: Math.round(y) };
+    }
+
+    // 3. Perched on a single shoulder! Roll down that curved shoulder toward the open side
+    const slideDir = leftSup ? 1 : -1;
+    let rolledX = x;
+    let rolledY = y;
+    let hitSecondSupport = false;
+
+    for (let s = 4; s <= 52; s += 4) {
+      const nx = Math.max(minX, Math.min(maxX, x + slideDir * s));
+      if (nx === rolledX) break;
+
+      let reqY = getPileFloorY(nx, r);
+      for (let i = 0; i < placed.length; i++) {
+        const p = placed[i];
+        const dx = Math.abs(nx - p.targetX);
+        if (dx < minDist) {
+          const dy = Math.sqrt(minDist * minDist - dx * dx);
+          const candY = p.targetY - dy;
+          if (candY < reqY) reqY = candY;
+        }
+      }
+
+      if (reqY > rolledY + 0.5) {
+        rolledX = nx;
+        rolledY = reqY;
+      } else {
+        hitSecondSupport = true;
+        break;
+      }
+    }
+
+    if (rolledY - y >= 8) {
+      x = rolledX;
+      if (hitSecondSupport) {
+        return { x: Math.round(rolledX), y: Math.round(rolledY) };
+      }
+    } else {
+      return { x: Math.round(x), y: Math.round(y) };
+    }
+  }
+  return { x: Math.round(x), y: Math.round(getPileFloorY(x, r)) };
+}
+
+function solvePileEquilibrium(tileList, levelIndex = state.level) {
   const n = tileList.length;
   if (n === 0) return;
 
-  const isTutorial = levelIndex === 0;
-  if (isTutorial) {
-    // In tutorial, each column drops straight down to floor or onto the fruit in the same column
+  if (levelIndex === 0) {
     const sorted = tileList.slice().sort((a, b) => b.targetY - a.targetY);
     const placed = [];
     for (const t of sorted) {
@@ -809,72 +898,19 @@ function solvePileEquilibrium(tileList, levelIndex = state.level, isInit = false
     return;
   }
 
-  // Process from bottom to top so lower fruits anchor first and upper fruits drop/roll into valleys
-  const sorted = tileList.slice().sort((a, b) => b.targetY - a.targetY || a.id - b.id);
-  const placed = [];
-
-  for (const t of sorted) {
-    const minDist = t.r * 1.94; // 77.6px contact distance
-    const baseX = Math.max(54, Math.min(W - 54, t.targetX || t.x));
-
-    // 1. Check vertical drop at current X first
-    let straightDropY = getPileFloorY(baseX, t.r);
-    for (let i = 0; i < placed.length; i++) {
-      const p = placed[i];
-      const dx = Math.abs(baseX - p.targetX);
-      if (dx < minDist) {
-        const dy = Math.sqrt(minDist * minDist - dx * dx);
-        const supportY = p.targetY - dy;
-        if (supportY < straightDropY) {
-          straightDropY = supportY;
-        }
-      }
-    }
-
-    // If this fruit is already stably supported at its current position (within 3px), keep it 100% still!
-    // Only allow lateral valley rolling during initial layout or when its support underneath was removed/dropped.
-    if (!isInit && Math.abs(straightDropY - t.targetY) <= 3) {
-      t.targetX = Math.round(baseX);
-      t.targetY = Math.round(straightDropY);
+  // Two convergence passes ensure that if a lower fruit rolls off a shoulder, the fruit above it follows immediately
+  for (let pass = 0; pass < 2; pass++) {
+    let changed = 0;
+    const sorted = tileList.slice().sort((a, b) => b.targetY - a.targetY || a.id - b.id);
+    const placed = [];
+    for (const t of sorted) {
+      const pos = settleOneFruit(t.targetX || t.x, t.r, placed);
+      if (pos.x !== t.targetX || pos.y !== t.targetY) changed++;
+      t.targetX = pos.x;
+      t.targetY = pos.y;
       placed.push(t);
-      continue;
     }
-
-    // 2. Support underneath changed (or initial layout): search local lateral neighborhood for the deepest valley
-    let bestX = baseX;
-    let bestY = straightDropY;
-    let bestScore = straightDropY;
-
-    const offsets = [-8, 8, -16, 16, -24, 24, -32, 32];
-    for (let k = 0; k < offsets.length; k++) {
-      const candX = Math.max(54, Math.min(W - 54, baseX + offsets[k]));
-      let restY = getPileFloorY(candX, t.r);
-
-      for (let i = 0; i < placed.length; i++) {
-        const p = placed[i];
-        const dx = Math.abs(candX - p.targetX);
-        if (dx < minDist) {
-          const dy = Math.sqrt(minDist * minDist - dx * dx);
-          const supportY = p.targetY - dy;
-          if (supportY < restY) {
-            restY = supportY;
-          }
-        }
-      }
-
-      // Roll into an adjacent valley only if it yields a meaningful downward drop (> 8px deeper)
-      const lateralCost = Math.abs(offsets[k]) * 0.48;
-      const score = restY - lateralCost;
-      if (restY - straightDropY > 8 && score > bestScore + 2) {
-        bestScore = score;
-        bestX = candX;
-        bestY = restY;
-      }
-    }
-
-    t.targetX = Math.round(bestX);
-    t.targetY = Math.round(bestY);
-    placed.push(t);
+    if (changed === 0) break;
   }
 }
 
@@ -940,25 +976,33 @@ function stepPilePhysics(tileList) {
 }
 
 /**
- * Checks if `tile` has any other fruit below it blocking its physical path to the V-slope / funnel.
- * Considers both direct downward path and inward slide along the V-slope toward x = 360.
+ * Checks if `tile` is physically blocked from dropping onto the V-slope:
+ * Prioritizes fruits in direct physical contact underneath (`dist < r * 2.15`) so blocked indicators
+ * always highlight the actual supporting fruit holding it up, or fruits directly in its vertical fall path.
  */
 function findBlockingTiles(tile) {
-  const blockers = [];
+  const directSupports = [];
+  const corridorBlockers = [];
+  const contactDist = tile.r * 2.12; // ~84.8px
+
   for (const other of state.tiles) {
     if (other.id === tile.id || other.removed || other.falling) continue;
     const dy = other.y - tile.y;
+    if (dy <= 14) continue;
     const dx = other.x - tile.x;
     const absDx = Math.abs(dx);
     const dist = Math.hypot(dx, dy);
 
-    // Another fruit blocks `tile` if it sits below (dy > 18) within the downward physical drop cone
-    if (dy > 18 && absDx < tile.r * 1.44) {
-      blockers.push({ tile: other, dy, dist });
+    if (dist <= contactDist && absDx < tile.r * 1.82) {
+      directSupports.push({ tile: other, dist, dy });
+    } else if (absDx < tile.r * 1.38) {
+      corridorBlockers.push({ tile: other, dist, dy });
     }
   }
-  blockers.sort((a, b) => a.dy - b.dy);
-  return blockers.map((b) => b.tile);
+
+  directSupports.sort((a, b) => a.dist - b.dist);
+  corridorBlockers.sort((a, b) => a.dy - b.dy);
+  return [...directSupports, ...corridorBlockers].map((b) => b.tile);
 }
 
 function findBlockingTile(tile) {
