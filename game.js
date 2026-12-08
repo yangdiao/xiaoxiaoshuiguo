@@ -1407,7 +1407,7 @@ function slotAnchor(index) {
   // Slot 0..3 align 1:1 with the 4 wooden crates stacked above the woven basket!
   return {
     x: W / 2,
-    y: 1152 - index * 50,
+    y: 1138 - index * 50,
   };
 }
 
@@ -2639,9 +2639,9 @@ function drawScene() {
   ctx.restore();
   // 3. Center Vertical Wooden Crate Column + Translucent Ice Backing
   const chuteX = 310;
-  const chuteY = 902;
+  const chuteY = 892;
   const chuteW = 100;
-  const chuteH = 292;
+  const chuteH = 290;
 
   const chuteGrad = ctx.createLinearGradient(chuteX, chuteY, chuteX + chuteW, chuteY);
   chuteGrad.addColorStop(0, "rgba(165, 236, 252, 0.78)");
@@ -2655,9 +2655,24 @@ function drawScene() {
   const dangerPulse = state.slot.length >= SLOT_LIMIT - 1 ? 0.5 + 0.5 * Math.sin(now * 0.012) : 0;
   const crateImg = imgReady("chute_crate");
 
+  // Draw back rim & inner cavity of the woven basket BEHIND the crates so the 4 crates sit INSIDE the basket mouth!
+  const basketBackImg = imgReady("woven_basket");
+  if (basketBackImg) {
+    const bW = 128;
+    const bH = 74;
+    const bX = (W - bW) / 2;
+    const bY = 1154;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bX - 4, bY, bW + 8, 22);
+    ctx.clip();
+    ctx.drawImage(basketBackImg, bX, bY, bW, bH);
+    ctx.restore();
+  }
+
   for (let i = 0; i < SLOT_LIMIT; i++) {
     const boxH = 46;
-    const boxY = 1152 - i * 50 - boxH / 2;
+    const boxY = 1138 - i * 50 - boxH / 2;
     const boxX = 316;
     const boxW = 88;
 
@@ -2737,10 +2752,18 @@ function drawWovenBasket() {
 
   const basketImg = imgReady("woven_basket");
   if (basketImg) {
-    // Draw basket at the base of the chute (centered at x=360, top rim overlapping only the bottom 8px of the lowest crate)
+    // Draw ONLY the front lip, golden crest, and woven body (y >= 18px of the sprite) IN FRONT of the bottom crate
+    // while the back rim (y < 18px) was already drawn behind the crate — creating a true 3D "crates sitting inside basket" look!
     const drawW = 128;
-    const drawH = 72;
-    ctx.drawImage(basketImg, (W - drawW) / 2, 1172, drawW, drawH);
+    const drawH = 74;
+    const drawX = (W - drawW) / 2;
+    const drawY = 1154;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(drawX - 4, drawY + 17, drawW + 8, drawH);
+    ctx.clip();
+    ctx.drawImage(basketImg, drawX, drawY, drawW, drawH);
+    ctx.restore();
     return;
   }
 
