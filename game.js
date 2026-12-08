@@ -217,37 +217,42 @@ const sprites = buildFruitSprites();
 const images = {};
 
 function loadOptionalImages() {
-  const keys = [
-    "bg_ice_valley",
-    "chute_crate",
-    "woven_basket",
-    "ice_shell",
-    "logo_title",
-    "modal_ribbon",
-    "icon_dynamite",
-    "icon_shake",
-    "icon_shuffle",
-    "icon_coin",
-    "icon_star",
+  const entries = [
+    ["bg_ice_valley", ["bg_ice_valley.jpg", "bg_ice_valley.png"]],
+    ["chute_crate", ["chute_crate.png"]],
+    ["woven_basket", ["woven_basket.png"]],
+    ["ice_shell", ["ice_shell.png"]],
+    ["logo_title", ["logo_title.png"]],
+    ["modal_ribbon", ["modal_ribbon.png"]],
+    ["icon_dynamite", ["icon_dynamite.png"]],
+    ["icon_shake", ["icon_shake.png"]],
+    ["icon_shuffle", ["icon_shuffle.png"]],
+    ["icon_coin", ["icon_coin.png"]],
+    ["icon_star", ["icon_star.png"]],
   ];
   const api = Platform.api;
-  keys.forEach((name) => {
-    let img = null;
-    if (api && typeof api.createImage === "function") {
-      img = api.createImage();
-    } else if (typeof Image !== "undefined") {
-      img = new Image();
-    }
-    if (!img) return;
-    const entry = { img, ready: false };
+  entries.forEach(([name, candidates]) => {
+    const entry = { img: null, ready: false };
     images[name] = entry;
-    img.onload = () => {
-      entry.ready = true;
+    const tryLoad = (idx) => {
+      if (idx >= candidates.length) return;
+      let img = null;
+      if (api && typeof api.createImage === "function") {
+        img = api.createImage();
+      } else if (typeof Image !== "undefined") {
+        img = new Image();
+      }
+      if (!img) return;
+      img.onload = () => {
+        entry.img = img;
+        entry.ready = true;
+      };
+      img.onerror = () => {
+        tryLoad(idx + 1);
+      };
+      img.src = "assets/images/" + candidates[idx];
     };
-    img.onerror = () => {
-      entry.ready = false;
-    };
-    img.src = "assets/images/" + name + ".png";
+    tryLoad(0);
   });
 }
 loadOptionalImages();
@@ -2657,11 +2662,11 @@ function drawScene() {
     const boxW = 88;
 
     if (crateImg) {
-      ctx.drawImage(crateImg, boxX - 4, boxY - 2, boxW + 8, boxH + 4);
+      ctx.drawImage(crateImg, boxX - 2, boxY - 2, boxW + 4, boxH + 4);
       if (i === SLOT_LIMIT - 1 && dangerPulse > 0) {
         ctx.strokeStyle = `rgba(255, 42, 32, ${0.55 + dangerPulse * 0.45})`;
         ctx.lineWidth = 4;
-        roundRect(ctx, boxX, boxY, boxW, boxH, 6);
+        roundRect(ctx, boxX - 2, boxY - 2, boxW + 4, boxH + 4, 6);
         ctx.stroke();
       }
       continue;
