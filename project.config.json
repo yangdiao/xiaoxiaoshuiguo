@@ -1,8 +1,8 @@
 {
-  "description": "消消水果 - 微信小游戏工程配置",
+  "description": "冰谷水果消消 - 微信小游戏工程配置",
   "compileType": "game",
   "libVersion": "3.3.4",
-  "appid": "wx38b9429d348e629f",
+  "appid": "wxd78f7bb7dd158b0c",
   "projectname": "xiaoxiaoshuiguo",
   "setting": {
     "urlCheck": false,

@@ -1,4 +1,4 @@
-/* 消消水果
+/* 冰谷水果消消
  * Cross-platform Funnel Slot Match (Web + WeChat Mini Game `wx` + Douyin Mini Game `tt`).
  * - Pure Canvas 2D UI & modals (zero DOM dependency in mini-game runtime).
  * - 4-Crate vertical stack + adjacent 2-fruit pair clear + chain reaction.
@@ -2142,7 +2142,7 @@ function shareVictory(levelNum, elapsedSec, beatPct, nextLevel) {
   if (Platform.api && typeof Platform.api.shareAppMessage === "function") {
     try {
       Platform.api.shareAppMessage({
-        title: `我在《消消水果》${elapsedSec.toFixed(1)}秒通关第${levelNum}关，击败全国${beatPct}%玩家！`,
+        title: `我在《冰谷水果消消》${elapsedSec.toFixed(1)}秒通关第${levelNum}关，击败全国${beatPct}%玩家！`,
       });
     } catch (_) {}
   }
@@ -3748,10 +3748,10 @@ function drawHomeScreen() {
     ctx.drawImage(logoImg, (W - 520) / 2, 228, 520, 212);
   } else {
     drawOutlinedText(
-      "消消水果",
+      "冰谷水果消消",
       W / 2,
       348,
-      "900 84px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      "900 76px 'PingFang SC', 'Microsoft YaHei', sans-serif",
       "#fffef2",
       "#2c5808",
       16
@@ -3984,18 +3984,18 @@ function drawCanvasModal() {
   // Optional modal ribbon banner image if provided in assets/images/modal_ribbon.png
   const ribbonImg = imgReady("modal_ribbon");
   if (ribbonImg) {
-    ctx.drawImage(ribbonImg, (W - 460) / 2, cardY - 32, 460, 110);
+    ctx.drawImage(ribbonImg, (W - 500) / 2, cardY - 36, 500, 125);
   }
 
-  // Modal Title
+  // Modal Title (centered inside the green arch plate of modal_ribbon when present)
   drawOutlinedText(
     m.title,
     W / 2,
-    cardY + 54,
-    "900 38px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    ribbonImg ? cardY + 18 : cardY + 54,
+    "900 36px 'PingFang SC', 'Microsoft YaHei', sans-serif",
     "#fffef2",
-    "#4a5d13",
-    9
+    "#285206",
+    8.5
   );
 
   let cursorY = cardY + 108;

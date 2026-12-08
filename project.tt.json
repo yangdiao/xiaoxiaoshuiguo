@@ -1,7 +1,7 @@
 {
   "miniprogramRoot": "./",
   "projectname": "xiaoxiaoshuiguo",
-  "description": "消消水果 - 抖音小游戏工程配置",
+  "description": "冰谷水果消消 - 抖音小游戏工程配置",
   "appid": "touristappid",
   "setting": {
     "urlCheck": false,
