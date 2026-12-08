@@ -2838,7 +2838,13 @@ function drawIceShell(x, y, r) {
   const half = size / 2;
   const iceImg = imgReady("ice_shell");
   if (iceImg) {
+    ctx.save();
+    // Subtle frosty cyan inner glaze so the fruit inside looks truly frozen inside the crystal frame
+    ctx.fillStyle = "rgba(180, 238, 255, 0.24)";
+    roundRect(ctx, x - half + 4, y - half + 4, size - 8, size - 8, 16);
+    ctx.fill();
     ctx.drawImage(iceImg, x - half - 4, y - half - 4, size + 8, size + 8);
+    ctx.restore();
     return;
   }
 
