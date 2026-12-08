@@ -3361,15 +3361,15 @@ function drawGreenToolButton(cx, cy, label, iconType, freeCount) {
   // Floating 3D Icon overlapping top of button (uses custom PNG icon if present in assets/images/)
   if (iconType === "dynamite") {
     const customIcon = imgReady("icon_dynamite");
-    if (customIcon) ctx.drawImage(customIcon, cx - 36, by - 44, 76, 76);
+    if (customIcon) ctx.drawImage(customIcon, cx - 42, by - 52, 84, 84);
     else drawDynamiteIcon(cx + 4, by - 6);
   } else if (iconType === "phone") {
     const customIcon = imgReady("icon_shake");
-    if (customIcon) ctx.drawImage(customIcon, cx - 38, by - 46, 76, 76);
+    if (customIcon) ctx.drawImage(customIcon, cx - 44, by - 52, 88, 88);
     else drawVibratingPhoneIcon(cx, by - 10);
   } else if (iconType === "arrows") {
     const customIcon = imgReady("icon_shuffle");
-    if (customIcon) ctx.drawImage(customIcon, cx - 38, by - 44, 76, 76);
+    if (customIcon) ctx.drawImage(customIcon, cx - 40, by - 48, 80, 80);
     else drawShuffleArrowsIcon(cx, by - 6);
   }
 
