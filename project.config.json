@@ -37,16 +37,10 @@
       {
         "type": "file",
         "value": "PUBLISH.md"
-      }
-      ,
+      },
       {
         "type": "file",
         "value": "ART_ASSETS.md"
-      }
-      ,
-      {
-        "type": "file",
-        "value": "assets/images/app_avatar.png"
       }
     ],
     "include": []
