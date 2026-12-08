@@ -1407,7 +1407,7 @@ function slotAnchor(index) {
   // Slot 0..3 align 1:1 with the 4 wooden crates stacked above the woven basket!
   return {
     x: W / 2,
-    y: 1162 - index * 50,
+    y: 1152 - index * 50,
   };
 }
 
@@ -2639,9 +2639,9 @@ function drawScene() {
   ctx.restore();
   // 3. Center Vertical Wooden Crate Column + Translucent Ice Backing
   const chuteX = 310;
-  const chuteY = 908;
+  const chuteY = 902;
   const chuteW = 100;
-  const chuteH = 294;
+  const chuteH = 292;
 
   const chuteGrad = ctx.createLinearGradient(chuteX, chuteY, chuteX + chuteW, chuteY);
   chuteGrad.addColorStop(0, "rgba(165, 236, 252, 0.78)");
@@ -2657,7 +2657,7 @@ function drawScene() {
 
   for (let i = 0; i < SLOT_LIMIT; i++) {
     const boxH = 46;
-    const boxY = 1162 - i * 50 - boxH / 2;
+    const boxY = 1152 - i * 50 - boxH / 2;
     const boxX = 316;
     const boxW = 88;
 
@@ -2737,7 +2737,10 @@ function drawWovenBasket() {
 
   const basketImg = imgReady("woven_basket");
   if (basketImg) {
-    ctx.drawImage(basketImg, bx - 8, by - 10, bw + 16, bh + 16);
+    // Draw basket at the base of the chute (centered at x=360, top rim overlapping only the bottom 8px of the lowest crate)
+    const drawW = 128;
+    const drawH = 72;
+    ctx.drawImage(basketImg, (W - drawW) / 2, 1172, drawW, drawH);
     return;
   }
 
