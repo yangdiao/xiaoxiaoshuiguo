@@ -3729,24 +3729,45 @@ function drawHomeScreen() {
   drawAgeBadge(132, topY);
   drawCoinPill(616, topY);
 
-  // Floating showcase 3D fruits around the Hero Title
-  const heroFruits = [
-    { kind: 0, x: 130, y: 270, r: 44, phase: 0 },
-    { kind: 4, x: 590, y: 265, r: 44, phase: 1.2 },
-    { kind: 6, x: 155, y: 465, r: 42, phase: 2.4 },
-    { kind: 9, x: 565, y: 460, r: 42, phase: 3.6 },
-    { kind: 3, x: 360, y: 215, r: 46, phase: 4.8 },
-  ];
-  heroFruits.forEach((hf) => {
-    const dy = Math.sin(now * 0.004 + hf.phase) * 10;
-    drawFruit(hf.kind, hf.x, hf.y + dy, hf.r, false, 0, 1.05);
-  });
-
-  // 3D Hero Logo Banner (uses logo_title.png if placed in assets/images/)
   const logoImg = imgReady("logo_title");
   if (logoImg) {
-    ctx.drawImage(logoImg, (W - 520) / 2, 228, 520, 212);
+    // Subtle floating showcase fruits tucked cleanly at the 4 corners around the 620x252 3D Logo
+    const cornerFruits = [
+      { kind: 2, x: 96, y: 214, r: 34, phase: 0 },
+      { kind: 4, x: 624, y: 214, r: 34, phase: 1.5 },
+      { kind: 6, x: 108, y: 454, r: 34, phase: 3.0 },
+      { kind: 9, x: 612, y: 454, r: 34, phase: 4.5 },
+    ];
+    cornerFruits.forEach((hf) => {
+      const dy = Math.sin(now * 0.004 + hf.phase) * 8;
+      drawFruit(hf.kind, hf.x, hf.y + dy, hf.r, false, 0, 1);
+    });
+
+    const pulse = 1 + Math.sin(now * 0.0035) * 0.022;
+    const lw = 620 * pulse;
+    const lh = 252 * pulse;
+    ctx.drawImage(logoImg, (W - lw) / 2, 206 + (252 - lh) / 2, lw, lh);
+    drawOutlinedText(
+      "冰爽漏斗 · 鲜果对对消",
+      W / 2,
+      458,
+      "900 28px 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      "#ffe44d",
+      "#4a3208",
+      7.5
+    );
   } else {
+    const heroFruits = [
+      { kind: 0, x: 130, y: 270, r: 44, phase: 0 },
+      { kind: 4, x: 590, y: 265, r: 44, phase: 1.2 },
+      { kind: 6, x: 155, y: 465, r: 42, phase: 2.4 },
+      { kind: 9, x: 565, y: 460, r: 42, phase: 3.6 },
+      { kind: 3, x: 360, y: 215, r: 46, phase: 4.8 },
+    ];
+    heroFruits.forEach((hf) => {
+      const dy = Math.sin(now * 0.004 + hf.phase) * 10;
+      drawFruit(hf.kind, hf.x, hf.y + dy, hf.r, false, 0, 1.05);
+    });
     drawOutlinedText(
       "冰谷水果消消",
       W / 2,
