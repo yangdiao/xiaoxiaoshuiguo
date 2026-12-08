@@ -601,11 +601,14 @@ const SNOWFLAKES = [
   { x: 245, y: 1015, r: 22, rot: 0.1 },
   { x: 470, y: 1040, r: 24, rot: -0.4 },
 ];
-const AMBIENT_SNOW = Array.from({ length: 22 }, (_, i) => ({
+const AMBIENT_SNOW = Array.from({ length: 26 }, (_, i) => ({
   x: (i * 137) % W,
   y: (i * 89) % 920,
-  r: 2.2 + (i % 4) * 1.1,
-  vy: 0.45 + (i % 3) * 0.22,
+  kind: i % 3 === 0 ? "flake" : i % 3 === 1 ? "sparkle" : "orb",
+  r: i % 3 === 0 ? 7.5 + (i % 4) * 2.2 : i % 3 === 1 ? 6 + (i % 3) * 2 : 2.6 + (i % 3) * 1.1,
+  vy: 0.38 + (i % 4) * 0.18,
+  rot: (i * 0.8) % (Math.PI * 2),
+  vrot: (i % 2 === 0 ? 1 : -1) * (0.012 + (i % 3) * 0.005),
   phase: i * 0.7,
 }));
 
@@ -2404,6 +2407,54 @@ function drawSnowflake(x, y, r, rot) {
   ctx.restore();
 }
 
+function drawCrystalFlake(x, y, r, rot, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = Math.max(1.6, r * 0.22);
+  ctx.lineCap = "round";
+  for (let i = 0; i < 6; i++) {
+    ctx.save();
+    ctx.rotate((i * Math.PI) / 3);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -r);
+    ctx.moveTo(0, -r * 0.52);
+    ctx.lineTo(-r * 0.28, -r * 0.78);
+    ctx.moveTo(0, -r * 0.52);
+    ctx.lineTo(r * 0.28, -r * 0.78);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.fillStyle = "#e6fcff";
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawFourPointSparkle(x, y, r, rot, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(x, y);
+  ctx.rotate(rot * 0.35);
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4;
+    const rad = i % 2 === 0 ? r : r * 0.24;
+    const px = Math.cos(a) * rad;
+    const py = Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawStarShape(cx, cy, outerR, innerR, fillStyle, strokeStyle, lineWidth = 4) {
   const starImg = imgReady("icon_star");
   if (starImg) {
@@ -2466,21 +2517,32 @@ function drawScene() {
     ctx.fill();
   }
 
-  // Gentle falling ambient snow particles across the upper ice sky
+  // Rotating 6-branch crystal snowflakes + twinkling 4-point sunlight star sparkles + soft glowing ice orbs
   const dt = state.dt || 1;
   const now = nowMs();
   ctx.save();
-  ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
   for (let i = 0; i < AMBIENT_SNOW.length; i++) {
     const sp = AMBIENT_SNOW[i];
     sp.y += sp.vy * dt;
-    sp.x += Math.sin(now * 0.0015 + sp.phase) * 0.35 * dt;
-    if (sp.y > 920) sp.y = 140;
+    sp.x += Math.sin(now * 0.0014 + sp.phase) * 0.42 * dt;
+    sp.rot += sp.vrot * dt;
+    if (sp.y > 920) sp.y = 135;
     if (sp.x < 0) sp.x += W;
     if (sp.x > W) sp.x -= W;
-    ctx.beginPath();
-    ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
-    ctx.fill();
+
+    const twinkle = 0.5 + 0.5 * Math.sin(now * 0.004 + sp.phase);
+    if (sp.kind === "flake") {
+      drawCrystalFlake(sp.x, sp.y, sp.r, sp.rot, 0.38 + twinkle * 0.42);
+    } else if (sp.kind === "sparkle") {
+      const sc = 0.65 + twinkle * 0.55;
+      drawFourPointSparkle(sp.x, sp.y, sp.r * sc, sp.rot, 0.35 + twinkle * 0.55);
+    } else {
+      ctx.globalAlpha = 0.32 + twinkle * 0.4;
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   ctx.restore();
 
@@ -2551,6 +2613,25 @@ function drawScene() {
   ctx.lineTo(413, 1218);
   ctx.stroke();
 
+  // Animated Neon Energy Flow Trail along the V-Funnel Ice Slopes (glows brighter when fruits slide or on Combo!)
+  const activeSlide = state.falling.length > 0 || state.comboFlash > 0;
+  const trailAlpha = activeSlide ? 0.85 : 0.42 + 0.18 * Math.sin(now * 0.004);
+  ctx.save();
+  ctx.globalAlpha = trailAlpha;
+  ctx.strokeStyle = state.combo >= 2 ? "#ffe84d" : "#e8ffff";
+  ctx.lineWidth = activeSlide ? 8 : 5;
+  ctx.setLineDash([28, 36]);
+  ctx.lineDashOffset = -(now * 0.14) % 64;
+  ctx.beginPath();
+  ctx.moveTo(0, 770);
+  ctx.lineTo(290, 956);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(W, 770);
+  ctx.lineTo(430, 956);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
   // 3. Center Vertical Wooden Crate Column + Translucent Ice Backing
   const chuteX = 310;
   const chuteY = 908;
@@ -2586,28 +2667,43 @@ function drawScene() {
       continue;
     }
 
+    // Warm Honey-Amber 3D Candy Crate with Golden Corner Studs
     const woodGrad = ctx.createLinearGradient(boxX, boxY, boxX, boxY + boxH);
-    woodGrad.addColorStop(0, "#e5b887");
-    woodGrad.addColorStop(1, "#c48d56");
+    woodGrad.addColorStop(0, "#ffdfa0");
+    woodGrad.addColorStop(0.55, "#f0ae54");
+    woodGrad.addColorStop(1, "#c97a28");
     ctx.fillStyle = woodGrad;
-    ctx.strokeStyle = i === SLOT_LIMIT - 1 && dangerPulse > 0 ? `rgba(255, 42, 32, ${0.55 + dangerPulse * 0.45})` : "#8c5828";
-    ctx.lineWidth = i === SLOT_LIMIT - 1 && dangerPulse > 0 ? 4.5 : 2.5;
-    roundRect(ctx, boxX, boxY, boxW, boxH, 6);
+    ctx.strokeStyle = i === SLOT_LIMIT - 1 && dangerPulse > 0 ? `rgba(255, 42, 32, ${0.55 + dangerPulse * 0.45})` : "#703c0c";
+    ctx.lineWidth = i === SLOT_LIMIT - 1 && dangerPulse > 0 ? 4.5 : 3;
+    roundRect(ctx, boxX, boxY, boxW, boxH, 8);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = i === SLOT_LIMIT - 1 && dangerPulse > 0 ? `rgba(255, 210, 205, ${0.65 + dangerPulse * 0.3})` : "#f2cfa6";
-    roundRect(ctx, boxX + 6, boxY + 5, boxW - 12, boxH - 10, 3);
+    ctx.fillStyle = i === SLOT_LIMIT - 1 && dangerPulse > 0 ? `rgba(255, 210, 205, ${0.65 + dangerPulse * 0.3})` : "#fff0cc";
+    roundRect(ctx, boxX + 6, boxY + 5, boxW - 12, boxH - 10, 4);
     ctx.fill();
 
-    ctx.strokeStyle = "#d19b66";
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#d98d3a";
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.moveTo(boxX + 8, boxY + 7);
-    ctx.lineTo(boxX + boxW - 8, boxY + boxH - 7);
-    ctx.moveTo(boxX + boxW - 8, boxY + 7);
-    ctx.lineTo(boxX + 8, boxY + boxH - 7);
+    ctx.moveTo(boxX + 9, boxY + 7);
+    ctx.lineTo(boxX + boxW - 9, boxY + boxH - 7);
+    ctx.moveTo(boxX + boxW - 9, boxY + 7);
+    ctx.lineTo(boxX + 9, boxY + boxH - 7);
     ctx.stroke();
+
+    // 4 Golden corner rivets
+    ctx.fillStyle = "#ffe14d";
+    [
+      [boxX + 6, boxY + 6],
+      [boxX + boxW - 6, boxY + 6],
+      [boxX + 6, boxY + boxH - 6],
+      [boxX + boxW - 6, boxY + boxH - 6],
+    ].forEach(([rx, ry]) => {
+      ctx.beginPath();
+      ctx.arc(rx, ry, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    });
   }
 
   if (dangerPulse > 0 && state.running) {
@@ -3221,17 +3317,10 @@ function drawGreenToolButton(cx, cy, label, iconType, freeCount) {
   ctx.fillStyle = "#6ca614";
   roundRect(ctx, bx + 4, by + bh - 16, bw - 8, 13, 18);
   ctx.fill();
-
-  // Top-left white glossy bean highlight
-  ctx.save();
-  ctx.translate(bx + 22, by + 18);
-  ctx.rotate(-0.6);
-  ctx.fillStyle = "rgba(240, 255, 190, 0.85)";
-  ctx.beginPath();
-  ctx.ellipse(0, 0, 12, 5.5, 0, 0, Math.PI * 2);
+  // Juicy Jelly Crescent Top Highlight Band
+  ctx.fillStyle = "rgba(255, 255, 255, 0.42)";
+  roundRect(ctx, bx + 10, by + 5, bw - 20, 22, 11);
   ctx.fill();
-  ctx.restore();
-
   // Floating 3D Icon overlapping top of button (uses custom PNG icon if present in assets/images/)
   if (iconType === "dynamite") {
     const customIcon = imgReady("icon_dynamite");
@@ -3681,15 +3770,20 @@ function drawHomeScreen() {
   roundRect(ctx, mainBtnX, mainBtnY + 6, mainBtnW, mainBtnH, 26);
   ctx.fill();
   const mg = ctx.createLinearGradient(mainBtnX, mainBtnY, mainBtnX, mainBtnY + mainBtnH);
-  mg.addColorStop(0, "#b8f23a");
-  mg.addColorStop(0.7, "#8ad11f");
-  mg.addColorStop(1, "#68a810");
+  mg.addColorStop(0, "#c8ff47");
+  mg.addColorStop(0.65, "#8ee01e");
+  mg.addColorStop(1, "#62a60c");
   ctx.fillStyle = mg;
   ctx.strokeStyle = "#1b4508";
   ctx.lineWidth = 5;
   roundRect(ctx, mainBtnX, mainBtnY, mainBtnW, mainBtnH, 26);
   ctx.fill();
   ctx.stroke();
+
+  // Glossy top crescent highlight on main button
+  ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
+  roundRect(ctx, mainBtnX + 14, mainBtnY + 6, mainBtnW - 28, 26, 13);
+  ctx.fill();
   drawOutlinedText(
     `开始第 ${save.level + 1} 关`,
     W / 2,
@@ -3738,6 +3832,9 @@ function drawHomeScreen() {
     ctx.fill();
     ctx.stroke();
 
+    ctx.fillStyle = "rgba(255, 255, 255, 0.42)";
+    roundRect(ctx, bx + 10, subY + 5, subW - 20, 18, 9);
+    ctx.fill();
     drawOutlinedText(
       sb.label,
       bx + subW / 2,
@@ -4003,6 +4100,9 @@ function drawCanvasModal() {
     ctx.fill();
     ctx.stroke();
 
+    ctx.fillStyle = "rgba(255, 255, 255, 0.4)";
+    roundRect(ctx, bx + 12, by + 5, btnW - 24, 18, 9);
+    ctx.fill();
     const fontSize = act.label.length > 7 ? 21 : 25;
     drawOutlinedText(
       act.label,
