@@ -2314,7 +2314,7 @@ function openSettings() {
   });
   showOverlay(
     "游戏设置",
-    `当前金币：${state.coins}   |   已解锁：${save.unlocked}/${LEVELS.length} 关\n健康游戏忠告：抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。`,
+    `当前金币：${state.coins}   |   已解锁：${save.unlocked}/${LEVELS.length} 关\n抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。\n适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。`,
     actions
   );
 }
@@ -2323,7 +2323,7 @@ function openAgeNotice() {
   state.running = false;
   showOverlay(
     "适龄提示（8+）",
-    "1. 本游戏是一款休闲益智消除类小游戏，适用于年满 8 周岁及以上的用户，建议未成年人在家长监护下使用游戏产品。\n2. 游戏画面卡通明亮，仅包含基础水果配对消除玩法，无基于真实货币的随机抽取机制。",
+    "（1）本游戏是一款休闲益智类游戏，适用于年满8周岁及以上的用户，建议未成年人在家长监护下使用游戏产品。\n（2）本游戏基于幻想虚构故事背景，画面采用卡通风格，色彩明快，配乐欢快，无基于历史和现实事件的改编内容。\n（3）本游戏没有设置用户实名认证系统和付费系统。\n（4）本游戏以趣味水果消除为游戏主题。游戏有助于用户锻炼手眼协调能力、空间观察力与逻辑思维能力，调动用户的积极情绪，培养抗挫与规划意识。",
     [
       { label: "我知道了", action: () => { state.running = true; hideOverlay(); } },
     ]
@@ -3070,23 +3070,46 @@ function drawGearButton(cx, cy) {
 }
 
 function drawAgeBadge(x, y) {
+  // Official CADPA T/CADPA 31-2020 "8+ CADPA 适龄提示" standard badge:
+  // White rounded outer frame + Green rounded inner box ("8+") + Black "CADPA" + Black "适龄提示"
   ctx.save();
-  const w = 52;
-  const h = 56;
-  ctx.fillStyle = "#48b92e";
-  ctx.strokeStyle = "#ffffff";
-  ctx.lineWidth = 3;
-  roundRect(ctx, x - w / 2, y - h / 2, w, h, 10);
+  const w = 54;
+  const h = 68;
+  const left = x - w / 2;
+  const top = y - h / 2;
+
+  // Outer white rounded card with dark border
+  ctx.fillStyle = "#ffffff";
+  ctx.strokeStyle = "#1a1a1a";
+  ctx.lineWidth = 2;
+  roundRect(ctx, left, top, w, h, 8);
   ctx.fill();
   ctx.stroke();
 
+  // Inner green rounded square at top (46x36)
+  const gw = 46;
+  const gh = 36;
+  const gx = x - gw / 2;
+  const gy = top + 4;
+  ctx.fillStyle = "#53b736";
+  roundRect(ctx, gx, gy, gw, gh, 6);
+  ctx.fill();
+
+  // White "8+" inside green square
   ctx.fillStyle = "#ffffff";
-  ctx.font = "900 20px 'PingFang SC', 'Microsoft YaHei', sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText("8+", x, y - 7);
-  ctx.font = "700 10px 'PingFang SC', 'Microsoft YaHei', sans-serif";
-  ctx.fillText("适龄提示", x, y + 15);
+  ctx.font = "900 22px 'Arial Black', 'PingFang SC', sans-serif";
+  ctx.fillText("8+", x + 1, gy + gh / 2 + 1);
+
+  // Black "CADPA" in middle band
+  ctx.fillStyle = "#111111";
+  ctx.font = "900 10px 'Arial Black', 'Helvetica Neue', sans-serif";
+  ctx.fillText("CADPA", x, top + 47);
+
+  // Black "适龄提示" at bottom band
+  ctx.font = "800 10px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+  ctx.fillText("适龄提示", x, top + 59);
   ctx.restore();
 }
 
@@ -3916,14 +3939,18 @@ function drawHomeScreen() {
     hm.hitBoxes.push({ x: bx, y: subY, w: subW, h: subH, action: sb.action });
   });
 
-  // Mandatory Healthy Gaming Counsel at bottom of Home Screen (for WeChat/Douyin audit compliance)
-  ctx.font = "600 17px 'PingFang SC', 'Microsoft YaHei', sans-serif";
-  ctx.fillStyle = "rgba(225, 242, 255, 0.85)";
+  // Mandatory Healthy Gaming Counsel at bottom of Home Screen (standard 48-char full text with dark translucent backing)
+  ctx.fillStyle = "rgba(8, 26, 54, 0.58)";
+  roundRect(ctx, 76, 1118, W - 152, 102, 18);
+  ctx.fill();
+  ctx.font = "800 18px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+  ctx.fillStyle = "#ffffff";
   ctx.textAlign = "center";
-  ctx.fillText("《健康游戏忠告》", W / 2, 1142);
+  ctx.fillText("健康游戏忠告", W / 2, 1142);
+  ctx.font = "700 17px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+  ctx.fillStyle = "rgba(240, 248, 255, 0.96)";
   ctx.fillText("抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。", W / 2, 1172);
   ctx.fillText("适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。", W / 2, 1200);
-
   ctx.restore();
 }
 function wrapLines(text, maxWidth, font) {
