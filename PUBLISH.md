@@ -48,22 +48,22 @@
 
 ### 3.2 拿到 `adUnitId` 后代码必改的 5 个位置（`game.js` 精确行号与改法）
 
-下次拿到 `adUnitId` 后，直接按以下 5 条清单修改 `game.js` 并上传新版本（如 `1.1.0`）提审，可将广告触发率提升 **3~5 倍**：
+下次拿到 `adUnitId` 后，直接按以下 5 条清单修改 `game.js` 并上传新版本（如 `1.1.0`）提审。
+**核心经济闭环原则**：**不限制花金币次数（让金币永远值钱，可随时在连击/危急时刻免看广告瞬发道具），通过「收紧免费金币产出 + 单局内买道具阶梯涨价（150 -> 300 -> 500）」制造天然金币缺口**，从而让「局内没钱看视频救急」与「局外（通关/签到）看视频囤金币买下一关瞬发权」形成完美自洽闭环：
 
 | 序号 | 优化项 | `game.js` 位置 | 当前配置（冷启动拉新期） | 接广告后目标配置（高变现期） | 商业化作用 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **1** | **填入激励视频广告 ID** | 第 `549` 行 `Rewards.adUnitId` | `adUnitId: ""` | `adUnitId: "adunit-xxxxxxxxxxxxxxxx"` | 激活微信/抖音原生 15~30 秒激励视频广告 |
 | **2** | **取消第 2 关起每局白送的 3 个免费道具** | 第 `629` 行 & 第 `1387` 行 `startLevel()` | 每局固定重置为 `{ remove: 1, shake: 1, shuffle: 1 }` | 仅第 1 关教学局（`state.level === 0`）送各 1 次；**第 2 关起初始免费次数设为 `{ remove: 0, shake: 0, shuffle: 0 }`** | 玩家在第 2 关（174 颗水果深水区）首次点道具就会消耗金币或看广告，道具广告触发率提升 300% |
-| **3** | **限制每局金币买道具次数（防攒币不看广告）** | 第 `29` 行 `TOOL_COST` & 第 `1881` 行 `spendOrGrant()` | `TOOL_COST = 80`，且只要有金币就无限扣金币不弹广告 | 1) 将 `TOOL_COST` 提高到 **`150`**；<br>2) 新增 `state.coinToolsUsed = 0`，**每局最多允许用金币买 1 次道具**，第 2 次起即使有金币也直接走 `Rewards.grant()` 看视频免费领 | 防止老玩家靠签到/闯关攒币一直跳过广告，保证每局稳定贡献视频播放 |
+| **3** | **道具单局「阶梯涨价」+ 收紧基础金币产出** | 第 `29` 行 `TOOL_COST`、第 `1785` 行 & 第 `1881` 行 `spendOrGrant()` | 固定 `80 金币/次`，通关送 `20~60 金币`，签到送 `70~190 金币` | 1) **不限制花金币次数**，但单局内买道具阶梯涨价：本局第 1 次 **`150 币`**、第 2 次 **`300 币`**、第 3 次起 **`500 币`**；<br>2) 普通通关基础金币降为 **`10~30 币`**（`stars * 10`） | 金币永远保值（关键时刻可免广告瞬发道具），但攒币速度远跟不上第 2、3 次涨价，老玩家很快也会耗尽存币去看视频 |
 | **4** | **提高单局复活上限至 3 次 + 复活退回 3 颗水果** | 第 `628` 行、第 `1821` 行 `resolveSlot()` & 第 `1833` 行 `revive()` | `state.revived` 布尔值限制每局仅能复活 1 次，且只移出 2 颗（`returnSlotFruitsToBoard(2)`） | 改为 `state.reviveCount = 0`，**每局允许看视频复活最多 `3` 次**（`state.reviveCount < 3`），且每次复活移出顶部 **3 颗水果**（`returnSlotFruitsToBoard(3)`，腾空 3 个木箱） | 玩家打到剩余二三十颗水果时极度不甘心重开，放开到 3 次强力复活可让单局多贡献 2~3 次高完播率广告 |
-| **5** | **新增通关弹窗「看视频领 3 倍金币」按钮** | 第 `1799` 行 `resolveSlot()` 通关 `showOverlay` | 通关直接发放 `+bonus` 金币，无广告翻倍入口 | 在通关弹窗 `actions` 增加高亮按钮：<br>`{ label: "看视频领3倍币(+" + (bonus * 2) + ")", action: () => Rewards.grant("领取3倍通关金币", ...) }` | 让顺利过关的玩家也能主动贡献 1 次激励视频播放 |
+| **5** | **通关弹窗新增「看视频领 150 金币」按钮** | 第 `1799` 行 `resolveSlot()` 通关 `showOverlay` | 通关直接发放 `+bonus` 金币，无广告翻倍入口 | 基础通关仅给 `10~30 币`，通关弹窗增加主按钮 **「看视频+150币」**（刚好够下一关第 1 次免广告瞬发道具！） | 完美吸引讨厌局内被打断的玩家在通关后主动看视频“囤下一关的免广告瞬发道具钱” |
 
 #### 附：改完这 5 处的代码对照速查
 ```js
 // [位置 1] game.js:29 & game.js:549
-const TOOL_COST = 150; // 原为 80
+const TOOL_COSTS = [150, 300, 500]; // 单局内第1次150币，第2次300币，第3次起500币
 const MAX_REVIVES_PER_LEVEL = 3;
-const MAX_COIN_TOOLS_PER_LEVEL = 1;
 
 const Rewards = {
   adUnitId: "adunit-xxxxxxxxxxxxxxxx", // 填入微信流量主激励视频广告位 ID
@@ -75,7 +75,20 @@ const Rewards = {
     ? { remove: 1, shake: 1, shuffle: 1 }
     : { remove: 0, shake: 0, shuffle: 0 };
 
-// [位置 3] game.js:1821-1838 失败弹窗与 revive()
+// [位置 3] game.js:1785 通关基础金币 + 看视频领 150 金币按钮
+  const bonus = stars * 10; // 基础通关 10~30 金币
+  // 通关弹窗 actions 增加：
+  {
+    label: "看视频+150币",
+    action: () => Rewards.grant("领取 150 通关金币", () => {
+      state.coins += 150;
+      save.coins = state.coins;
+      writeSave();
+      startLevel(nextLevel);
+    }),
+  }
+
+// [位置 4] game.js:1821-1838 失败弹窗与 revive()
   if ((state.reviveCount || 0) < MAX_REVIVES_PER_LEVEL) {
     const left = MAX_REVIVES_PER_LEVEL - (state.reviveCount || 0);
     actions.push({
@@ -88,10 +101,12 @@ const Rewards = {
   state.running = true;
   returnSlotFruitsToBoard(3);
 
-// [位置 4] game.js:1881 spendOrGrant() 内
-  if ((state.coinToolsUsed || 0) < MAX_COIN_TOOLS_PER_LEVEL && state.coins >= TOOL_COST) {
-    state.coins -= TOOL_COST;
-    state.coinToolsUsed = (state.coinToolsUsed || 0) + 1;
+// [位置 5] game.js:1881 spendOrGrant() 内（不限次数，阶梯涨价）
+  const used = state.coinToolsUsed || 0;
+  const currentCost = TOOL_COSTS[Math.min(used, TOOL_COSTS.length - 1)];
+  if (state.coins >= currentCost) {
+    state.coins -= currentCost;
+    state.coinToolsUsed = used + 1;
     save.coins = state.coins;
     writeSave();
     effect();
