@@ -591,7 +591,7 @@ const Rewards = {
           if (settled) return;
           settled = true;
           detach();
-          this.showFallbackModal(reason, onGranted, onCancel);
+          this.showRetryModal(onCancel);
         };
         const errorHandler = () => failOpen();
         this._closeHandler = closeHandler;
@@ -604,31 +604,17 @@ const Rewards = {
         return;
       } catch (_) {}
     }
-    this.showFallbackModal(reason, onGranted, onCancel);
+    this.showRetryModal(onCancel);
   },
-  showFallbackModal(reason, onGranted, onCancel) {
+  showRetryModal(onCancel) {
     const wasRunning = state.running;
-    showOverlay("免费获取道具", `广告暂时拉不到，确认后可免费执行「${reason}」一次。`, [
+    showOverlay("广告未就绪", "广告暂时拉不到，请稍等几秒后再试。", [
       {
-        label: "取消",
-        style: "secondary",
+        label: "知道了",
         action: () => {
           hideOverlay();
           state.running = wasRunning;
           if (onCancel) onCancel();
-        },
-      },
-      {
-        label: "免费获取",
-        action: () => {
-          if (Platform.api && typeof Platform.api.shareAppMessage === "function") {
-            try {
-              Platform.api.shareAppMessage({ title: "这关174个水果太上头了，帮我看看怎么过！" });
-            } catch (_) {}
-          }
-          hideOverlay();
-          state.running = true;
-          onGranted();
         },
       },
     ]);
