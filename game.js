@@ -607,13 +607,14 @@ const Rewards = {
     this.showFallbackModal(reason, onGranted, onCancel);
   },
   showFallbackModal(reason, onGranted, onCancel) {
+    const wasRunning = state.running;
     showOverlay("免费获取道具", `广告暂时拉不到，确认后可免费执行「${reason}」一次。`, [
       {
         label: "取消",
         style: "secondary",
         action: () => {
           hideOverlay();
-          state.running = true;
+          state.running = wasRunning;
           if (onCancel) onCancel();
         },
       },
