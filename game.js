@@ -34,7 +34,10 @@ const SLOT_LIMIT = 4;
 const CLEAR_COUNT = 2;
 const COMBO_WINDOW = 2200;
 const SAVE_KEY = "xiaoxiaoshuiguo-save-v1";
-const TOOL_COST = 80;
+const TOOL_COST = 500;
+const MAX_REVIVES_PER_LEVEL = 3;
+const MAX_COIN_TOOLS_PER_LEVEL = 1;
+const BOOK_REWARD = 30;
 
 const IMAGE_NAMES = [
   "bg", "funnel", "slot", "title", "btn", "gear", "coin", "clear"
@@ -190,8 +193,8 @@ function buildLevels() {
     // Level 1: 12-fruit beginner tutorial (6 cols x 2 rows)
     { total: 12, kinds: 3, cols: 6, parSec: 25, tutorial: true },
   ];
-  // Levels 2..30: strictly increasing row-multiples of 7 (98 -> 112 -> 126 -> ... -> 252)
-  for (let i = 1; i < 30; i++) {
+  // Levels 2..100: strictly increasing row-multiples of 7 (98 -> 112 -> 126 -> ... -> 252)
+  for (let i = 1; i < 100; i++) {
     const rows = Math.min(36, 12 + i * 2); // L2 = 14 rows (98), L3 = 16 rows (112), L4 = 18 rows (126), ..., L13+ = up to 36 rows (252)
     const cols = 7;
     const total = rows * cols; // Guaranteed even number (rows is always even: 14, 16, 18, ..., 36)
@@ -267,7 +270,7 @@ function loadSave() {
     return {
       level: Math.max(0, Math.min(LEVELS.length - 1, raw.level || 0)),
       unlocked: Math.max(2, Math.min(LEVELS.length, raw.unlocked)),
-      coins: typeof raw.coins === "number" ? raw.coins : 200,
+      coins: typeof raw.coins === "number" ? raw.coins : 100,
       stars: raw.stars && typeof raw.stars === "object" ? raw.stars : {},
       fruitStats: raw.fruitStats && typeof raw.fruitStats === "object" ? raw.fruitStats : {},
       claimedFruits: raw.claimedFruits && typeof raw.claimedFruits === "object" ? raw.claimedFruits : {},
@@ -279,7 +282,7 @@ function loadSave() {
   return {
     level: 0,
     unlocked: 2,
-    coins: 200,
+    coins: 100,
     stars: {},
     fruitStats: {},
     claimedFruits: {},
@@ -546,7 +549,7 @@ const Audio = {
 Audio.loadFiles();
 
 const Rewards = {
-  adUnitId: "", // Fill in WeChat/Douyin adUnitId after traffic monetization is enabled
+  adUnitId: "adunit-93fb0ac762467f38",
   grant(reason, onGranted, onCancel) {
     // If WeChat/Douyin rewarded video ad unit is configured, invoke native video ad
     if (Platform.api && this.adUnitId && typeof Platform.api.createRewardedVideoAd === "function") {
@@ -625,8 +628,9 @@ const state = {
   combo: 0,
   lastClearAt: 0,
   startedAt: 0,
-  revived: false,
-  tools: { remove: 1, shake: 1, shuffle: 1 },
+  reviveCount: 0,
+  coinToolsUsed: 0,
+  tools: { remove: 0, shake: 0, shuffle: 0 },
   tiles: [],
   slot: [],
   falling: [],
@@ -738,7 +742,7 @@ function buildPileLayout(levelIndex) {
       };
     });
   }
-  const rand = mulberry32((levelIndex + 1) * 98765 + 13579);
+  const rand = mulberry32((levelIndex + 1) * 98765 + (Date.now() & 0xffff));
 
   // 3-Phase Flow & Monetization Shuffling ("先甜 -> 中盘博弈 -> 决胜高压逼道具/复活"):
   // - Phase 1 (Bottom 25% of pile, cleared first): tight 2-row pair bands + 6 kinds for fast, addictive early combos!
@@ -1383,8 +1387,11 @@ function startLevel(index) {
   state.combo = 0;
   state.lastClearAt = 0;
   state.startedAt = nowMs();
-  state.revived = false;
-  state.tools = { remove: 1, shake: 1, shuffle: 1 };
+  state.reviveCount = 0;
+  state.coinToolsUsed = 0;
+  state.tools = state.level === 0
+    ? { remove: 1, shake: 1, shuffle: 1 }
+    : { remove: 0, shake: 0, shuffle: 0 };
   state.tiles = buildPileLayout(state.level);
   state.slot = [];
   state.falling = [];
@@ -1782,7 +1789,7 @@ function resolveSlot() {
       const elapsedSec = (now - state.startedAt) / 1000;
       const par = LEVELS[state.level].parSec;
       const stars = elapsedSec <= par ? 3 : elapsedSec <= par * 1.45 ? 2 : 1;
-      const bonus = stars * 20;
+      const bonus = stars * 10;
       state.coins += bonus;
       save.coins = state.coins;
       const clearedLevel = state.level;
@@ -1818,10 +1825,11 @@ function resolveSlot() {
       { label: "选关", action: openMap },
       { label: "重玩本关", action: () => startLevel(state.level) },
     ];
-    if (!state.revived) {
+    if ((state.reviveCount || 0) < MAX_REVIVES_PER_LEVEL) {
+      const left = MAX_REVIVES_PER_LEVEL - (state.reviveCount || 0);
       actions.push({
-        label: "复活移出",
-        action: () => Rewards.grant("复活并移出顶部 2 个水果", revive),
+        label: `看视频复活(${left})`,
+        action: () => Rewards.grant("复活并移出顶部 3 个水果", revive),
       });
     }
     setTimeout(() => {
@@ -1831,9 +1839,9 @@ function resolveSlot() {
 }
 
 function revive() {
-  state.revived = true;
+  state.reviveCount = (state.reviveCount || 0) + 1;
   state.running = true;
-  returnSlotFruitsToBoard(2);
+  returnSlotFruitsToBoard(3);
   Audio.play("tool");
 }
 
@@ -1885,8 +1893,9 @@ function spendOrGrant(toolKey, label, effect) {
     effect();
     return;
   }
-  if (state.coins >= TOOL_COST) {
+  if ((state.coinToolsUsed || 0) < MAX_COIN_TOOLS_PER_LEVEL && state.coins >= TOOL_COST) {
     state.coins -= TOOL_COST;
+    state.coinToolsUsed = (state.coinToolsUsed || 0) + 1;
     save.coins = state.coins;
     writeSave();
     effect();
@@ -2170,7 +2179,7 @@ function openDailyCheckin() {
   const today = getTodayKey();
   const signedToday = save.lastSignDate === today;
   const dayNum = (save.signDays % 7) + (signedToday ? 0 : 1);
-  const rewardCoins = 50 + dayNum * 20;
+  const rewardCoins = 15 + dayNum * 5;
 
   const actions = [];
   if (!signedToday) {
@@ -2181,7 +2190,7 @@ function openDailyCheckin() {
         save.signDays = (save.signDays || 0) + 1;
         state.coins += rewardCoins;
         save.coins = state.coins;
-        state.tools.remove++;
+
         writeSave();
         Audio.play("win");
         Platform.vibrate("medium");
@@ -2202,8 +2211,8 @@ function openDailyCheckin() {
   showOverlay(
     "每日签到有礼",
     signedToday
-      ? `今日已签到（累计签到 ${save.signDays} 天）！\n已领取金币与免费【消除】炸弹道具，明天再来可领更多奖励。`
-      : `连续签到第 ${dayNum} 天奖励：+${rewardCoins} 金币 + 免费【消除】道具 x1！\n每日登录均可免费领取，助力通关第2关大挑战。`,
+      ? `今日已签到（累计签到 ${save.signDays} 天）！\n已领取签到金币，明天再来可领更多奖励。`
+      : `连续签到第 ${dayNum} 天奖励：+${rewardCoins} 金币。\n每日登录均可免费领取，助力通关。`,
     actions
   );
 }
@@ -2227,10 +2236,10 @@ function openFruitBook() {
   if (claimableKind !== -1) {
     const fname = FRUITS[claimableKind].name;
     actions.push({
-      label: `领${fname}+60币`,
+      label: `领${fname}+${BOOK_REWARD}币`,
       action: () => {
         save.claimedFruits[claimableKind] = true;
-        state.coins += 60;
+        state.coins += BOOK_REWARD;
         save.coins = state.coins;
         writeSave();
         Audio.play("win");
@@ -2254,7 +2263,7 @@ function openFruitBook() {
 
   showOverlay(
     `鲜果图鉴 (${unlockedKinds}/${totalKinds})`,
-    "累计消除满 6 颗同款鲜果，即可点亮金卡领取 +60 金币大奖！",
+    `累计消除满 6 颗同款鲜果，即可点亮金卡领取 +${BOOK_REWARD} 金币大奖！`,
     actions,
     { kind: "fruitBook" }
   );
@@ -3417,7 +3426,7 @@ function drawGreenToolButton(cx, cy, label, iconType, freeCount) {
   ctx.fill();
   ctx.stroke();
   drawOutlinedText(
-    freeCount > 0 ? `免费` : `${TOOL_COST}币`,
+    freeCount > 0 ? `免费` : ((state.coinToolsUsed || 0) < MAX_COIN_TOOLS_PER_LEVEL ? `${TOOL_COST}币` : `视频`),
     badgeX,
     badgeY - 1,
     "900 15px 'PingFang SC', 'Microsoft YaHei', sans-serif",
@@ -4123,7 +4132,7 @@ function drawCanvasModal() {
       ctx.textAlign = "center";
       ctx.fillText(count > 0 ? fr.name : "???", rx + cellW / 2, ry + 82);
 
-      const statusText = claimed ? "已领奖" : canClaim ? "点击领60币" : `${Math.min(6, count)}/6`;
+      const statusText = claimed ? "已领奖" : canClaim ? `点击领${BOOK_REWARD}币` : `${Math.min(6, count)}/6`;
       ctx.font = "700 13px 'PingFang SC', 'Microsoft YaHei', sans-serif";
       ctx.fillStyle = claimed ? "#529e14" : canClaim ? "#d95008" : "#6c7f92";
       ctx.fillText(statusText, rx + cellW / 2, ry + 102);
@@ -4136,7 +4145,7 @@ function drawCanvasModal() {
           h: cellH,
           action: () => {
             save.claimedFruits[idx] = true;
-            state.coins += 60;
+            state.coins += BOOK_REWARD;
             save.coins = state.coins;
             writeSave();
             Audio.play("win");
