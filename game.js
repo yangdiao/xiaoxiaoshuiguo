@@ -551,29 +551,63 @@ Audio.loadFiles();
 const Rewards = {
   adUnitId: "adunit-93fb0ac762467f38",
   grant(reason, onGranted, onCancel) {
-    // If WeChat/Douyin rewarded video ad unit is configured, invoke native video ad
     if (Platform.api && this.adUnitId && typeof Platform.api.createRewardedVideoAd === "function") {
       try {
         if (!Platform.rewardedAd) {
           Platform.rewardedAd = Platform.api.createRewardedVideoAd({ adUnitId: this.adUnitId });
         }
         const ad = Platform.rewardedAd;
-        const closeHandler = (res) => {
+        if (ad.offClose && this._closeHandler) ad.offClose(this._closeHandler);
+        if (ad.offError && this._errorHandler) ad.offError(this._errorHandler);
+        let settled = false;
+        const detach = () => {
           if (ad.offClose) ad.offClose(closeHandler);
-          if (!res || res.isEnded) onGranted();
+          if (ad.offError) ad.offError(errorHandler);
+        };
+        const finish = (granted) => {
+          if (settled) return;
+          settled = true;
+          detach();
+          if (granted) onGranted();
           else if (onCancel) onCancel();
         };
+        const closeHandler = (res) => {
+          if (res && res.isEnded === false) {
+            finish(false);
+            state.running = true;
+            state.texts.push({
+              x: W / 2,
+              y: 460,
+              text: "广告未看完，奖励未发放",
+              color: "#fff5f5",
+              stroke: "#a8130d",
+              life: 48,
+            });
+            return;
+          }
+          finish(true);
+        };
+        const failOpen = () => {
+          if (settled) return;
+          settled = true;
+          detach();
+          this.showFallbackModal(reason, onGranted, onCancel);
+        };
+        const errorHandler = () => failOpen();
+        this._closeHandler = closeHandler;
+        this._errorHandler = errorHandler;
         ad.onClose(closeHandler);
-        ad.show().catch(() => {
-          ad.load().then(() => ad.show()).catch(() => this.showFallbackModal(reason, onGranted, onCancel));
-        });
+        if (ad.onError) ad.onError(errorHandler);
+        const showAd = () => ad.show().catch(() => failOpen());
+        if (typeof ad.load === "function") ad.load().then(showAd).catch(showAd);
+        else showAd();
         return;
       } catch (_) {}
     }
     this.showFallbackModal(reason, onGranted, onCancel);
   },
   showFallbackModal(reason, onGranted, onCancel) {
-    showOverlay("免费获取道具", `当前免费次数已用完，分享或确认即可免费执行「${reason}」一次。`, [
+    showOverlay("免费获取道具", `广告暂时拉不到，确认后可免费执行「${reason}」一次。`, [
       {
         label: "取消",
         style: "secondary",
