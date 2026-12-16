@@ -615,6 +615,9 @@ const Rewards = {
           hideOverlay();
           state.running = wasRunning;
           if (onCancel) onCancel();
+          if (!state.running && state.slot.length >= SLOT_LIMIT && state.falling.length === 0) {
+            showFailOverlay();
+          }
         },
       },
     ]);
@@ -1842,27 +1845,90 @@ function resolveSlot() {
   if (state.slot.length >= SLOT_LIMIT && state.falling.length === 0) {
     state.running = false;
     Audio.play("fail");
-    const actions = [
-      { label: "选关", action: openMap },
-      { label: "重玩本关", action: () => startLevel(state.level) },
-    ];
-    if ((state.reviveCount || 0) < MAX_REVIVES_PER_LEVEL) {
-      const left = MAX_REVIVES_PER_LEVEL - (state.reviveCount || 0);
-      actions.push({
-        label: `看视频复活(${left})`,
-        action: () => Rewards.grant("复活并移出顶部 3 个水果", revive),
-      });
-    }
-    setTimeout(() => {
-      showOverlay("木箱槽已满", "4 个木箱已装满且相邻水果未配对消除。", actions);
-    }, 200);
+    setTimeout(showFailOverlay, 200);
   }
+}
+
+function pushToolNotice(text) {
+  Audio.play("locked");
+  Platform.vibrate("medium");
+  state.texts.push({
+    x: W / 2,
+    y: 470,
+    text,
+    color: "#fffef0",
+    stroke: "#4a2806",
+    life: 42,
+  });
+}
+
+function clickableTiles() {
+  const pool = aliveTiles().filter((t) => t.row <= state.maxVisibleRow);
+  return pool
+    .filter((t) => t.frozen <= 0 && t.y >= 150)
+    .sort((a, b) => b.y - a.y);
+}
+
+function swapTileKind(a, b) {
+  if (!a || !b || a === b) return;
+  const kind = a.kind;
+  a.kind = b.kind;
+  b.kind = kind;
+  a.physR = getFruitPhysR(a.kind);
+  b.physR = getFruitPhysR(b.kind);
+}
+
+function placeKindOnTile(tile, kind, reserved) {
+  if (!tile || tile.kind === kind) return true;
+  const donor = aliveTiles().find((t) => t !== tile && !reserved.has(t) && t.kind === kind);
+  if (!donor) return false;
+  swapTileKind(tile, donor);
+  return true;
+}
+
+function guaranteePlayablePair(options = {}) {
+  const preferred = (options.preferred || []).filter((t) => t && !t.removed && !t.falling && t.frozen <= 0);
+  const clickable = preferred.length ? preferred : clickableTiles();
+  if (clickable.length < 2 && !(options.slotKind != null && clickable.length >= 1)) return false;
+  const reserved = new Set();
+  if (options.slotKind != null && clickable.length >= 1) {
+    if (!placeKindOnTile(clickable[0], options.slotKind, reserved)) return false;
+    reserved.add(clickable[0]);
+  }
+  const open = clickable.filter((t) => !reserved.has(t));
+  if (open.length < 2) return options.slotKind != null;
+  const partner = aliveTiles().find((t) => t !== open[0] && !reserved.has(t) && t.kind === open[0].kind);
+  if (!partner) return false;
+  if (partner !== open[1]) swapTileKind(open[1], partner);
+  return true;
+}
+
+function showFailOverlay() {
+  const actions = [
+    { label: "选关", action: openMap },
+    { label: "重玩本关", action: () => startLevel(state.level) },
+  ];
+  if ((state.reviveCount || 0) < MAX_REVIVES_PER_LEVEL) {
+    const left = MAX_REVIVES_PER_LEVEL - (state.reviveCount || 0);
+    actions.push({
+      label: `看视频复活(${left})`,
+      action: () => Rewards.grant("复活并移出顶部 3 个水果", revive),
+    });
+  }
+  showOverlay("木箱槽已满", "4 个木箱已装满且相邻水果未配对消除。", actions);
 }
 
 function revive() {
   state.reviveCount = (state.reviveCount || 0) + 1;
   state.running = true;
-  returnSlotFruitsToBoard(3);
+  const returned = returnSlotFruitsToBoard(3);
+  const keptKind = state.slot.length ? state.slot[state.slot.length - 1] : null;
+  if (state.level > 0) {
+    guaranteePlayablePair({
+      slotKind: keptKind,
+      preferred: returned.filter((t) => t.y >= 150),
+    });
+  }
   Audio.play("tool");
 }
 
@@ -1873,12 +1939,13 @@ function returnSlotFruitsToBoard(count) {
   const colMinX = 72;
   const colMaxX = W - 72;
   const colStep = (colMaxX - colMinX) / (cols - 1);
+  const returned = [];
 
   taken.forEach((kind, i) => {
     const c = (i * 2 + 1) % cols;
     const x = colMinX + c * colStep;
     const y = 560 - i * 36;
-    state.tiles.push({
+    const tile = {
       id: state.tiles.length + i + 1000,
       kind,
       col: c,
@@ -1902,13 +1969,27 @@ function returnSlotFruitsToBoard(count) {
       scale: 1.15,
       scaleX: 1.15,
       scaleY: 0.88,
-    });
+    };
+    state.tiles.push(tile);
+    returned.push(tile);
   });
   settleColumns(true);
+  return returned;
+}
+
+function toolBlockReason() {
+  if (state.modal || !state.running) return "当前不能使用道具";
+  if (state.falling.length > 0) return "水果下落中";
+  if (state.slot.length >= SLOT_LIMIT) return "木箱已满，请先复活";
+  return "";
 }
 
 function spendOrGrant(toolKey, label, effect) {
-  if (!state.running) return;
+  const blockedReason = toolBlockReason();
+  if (blockedReason) {
+    pushToolNotice(blockedReason);
+    return;
+  }
   if (state.tools[toolKey] > 0) {
     state.tools[toolKey]--;
     effect();
@@ -1922,19 +2003,30 @@ function spendOrGrant(toolKey, label, effect) {
     effect();
     return;
   }
-  Rewards.grant(label, effect);
+  state.running = false;
+  Rewards.grant(label, () => {
+    state.running = true;
+    effect();
+  }, () => {
+    state.running = true;
+  });
 }
 
-// Left Bottom Tool: 消除 (Dynamite — blasts the top slot fruit + its matching pair, or 1 pair on board!)
 function useEliminate() {
+  const reason = toolBlockReason();
+  if (reason) {
+    pushToolNotice(reason);
+    return;
+  }
   const active = aliveTiles();
-  if (active.length === 0 && state.slot.length === 0) return;
+  if (active.length === 0 && state.slot.length === 0) {
+    pushToolNotice("没有可消除的水果");
+    return;
+  }
   spendOrGrant("remove", "炸弹消除一对水果", () => {
-    // Target the top fruit in the vertical chute first so it immediately frees up the stack!
     const targetKind = state.slot.length > 0 ? state.slot[state.slot.length - 1] : active[0].kind;
     let need = CLEAR_COUNT;
 
-    // Pop from top of slot first if it matches
     for (let i = state.slot.length - 1; i >= 0 && need > 0; i--) {
       if (state.slot[i] === targetKind) {
         const p = slotAnchor(i);
@@ -1954,7 +2046,6 @@ function useEliminate() {
       }
     }
 
-    // Remove remaining needed from board (bottom-most first)
     const matchingBoard = active
       .filter((t) => t.kind === targetKind)
       .sort((a, b) => b.y - a.y);
@@ -1988,23 +2079,24 @@ function useEliminate() {
       life: 42,
     });
     Audio.play("clear");
-    // Check if removing a slot fruit caused two remaining slot fruits to touch & chain-clear, or won the level!
     resolveSlot();
   });
 }
 
-// Right Upper Tool: 震动 (Vibrating Phone — shakes the entire fruit pile, bounces & loosens fruits)
 function useShake() {
+  const reason = toolBlockReason();
+  if (reason) {
+    pushToolNotice(reason);
+    return;
+  }
   const list = aliveTiles();
-  if (list.length < 2) return;
+  if (list.length < 2) {
+    pushToolNotice("水果太少");
+    return;
+  }
   spendOrGrant("shake", "震动打散水果", () => {
     state.boardShake = 22;
     Platform.vibrate("heavy");
-    const cols = LEVELS[state.level].cols || 7;
-    const colMinX = 72;
-    const colMaxX = W - 72;
-    const colStep = (colMaxX - colMinX) / (cols - 1);
-
     let crackedCount = 0;
     list.forEach((t, idx) => {
       if (t.frozen > 0) {
@@ -2017,7 +2109,7 @@ function useShake() {
       t.scaleX = 1.14;
       t.scaleY = 0.86;
     });
-    // Full-board sonic ice shockwave rings!
+    if (state.level > 0) guaranteePlayablePair();
     [0, 1].forEach((ringIdx) => {
       state.shockwaves.push({
         x: W / 2,
@@ -2034,7 +2126,7 @@ function useShake() {
     state.texts.push({
       x: W / 2,
       y: 520,
-      text: crackedCount > 0 ? `震动破冰 x${crackedCount}!` : "震动松动!",
+      text: crackedCount > 0 ? `震动破冰 x${crackedCount}!` : "震出一对!",
       color: "#fffef0",
       stroke: "#235c0b",
       life: 38,
@@ -2043,49 +2135,30 @@ function useShake() {
   });
 }
 
-// Right Lower Tool: 整理 (Blue/Yellow Arrows — neatly reorganizes & shuffles remaining fruits by kind)
 function useShuffle() {
+  const reason = toolBlockReason();
+  if (reason) {
+    pushToolNotice(reason);
+    return;
+  }
   const list = aliveTiles();
-  if (list.length < 2) return;
+  if (list.length < 2) {
+    pushToolNotice("水果太少");
+    return;
+  }
   spendOrGrant("shuffle", "整理重排水果", () => {
     const kinds = list.map((t) => t.kind);
     for (let i = kinds.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [kinds[i], kinds[j]] = [kinds[j], kinds[i]];
     }
-    // Pair up visible unblocked fruits so using "整理" immediately gives 2-3 clean matches on screen!
-    const unblockedVis = list
-      .filter((t) => t.row <= state.maxVisibleRow && !t.frozen && !blocked(t))
-      .sort((a, b) => b.y - a.y);
-    const usedIndices = new Set();
-
-    // 1. Match top slot fruit if present
-    if (state.slot.length > 0 && unblockedVis.length >= 1) {
-      const topSlotKind = state.slot[state.slot.length - 1];
-      const dstIdx = list.indexOf(unblockedVis[0]);
-      const srcIdx = kinds.findIndex((k, idx) => k === topSlotKind && idx !== dstIdx);
-      if (dstIdx !== -1 && srcIdx !== -1) {
-        [kinds[dstIdx], kinds[srcIdx]] = [kinds[srcIdx], kinds[dstIdx]];
-        usedIndices.add(dstIdx);
-      }
-    }
-
-    // 2. Group another pair among the remaining unblocked bottom fruits
-    const freeUnb = unblockedVis.map((t) => list.indexOf(t)).filter((idx) => idx !== -1 && !usedIndices.has(idx));
-    if (freeUnb.length >= 2) {
-      const idxA = freeUnb[0];
-      const idxB = freeUnb[1];
-      const targetKind = kinds[idxA];
-      const partnerIdx = kinds.findIndex((k, idx) => k === targetKind && idx !== idxA && !usedIndices.has(idx));
-      if (partnerIdx !== -1 && partnerIdx !== idxB) {
-        [kinds[idxB], kinds[partnerIdx]] = [kinds[partnerIdx], kinds[idxB]];
-      }
-    }
-
-    // Swirl animation: pull visible fruits slightly toward board center so they spring out to their new kinds!
     list.forEach((t, i) => {
       t.kind = kinds[i];
       t.physR = getFruitPhysR(t.kind);
+    });
+    const slotKind = state.slot.length ? state.slot[state.slot.length - 1] : null;
+    if (state.level > 0) guaranteePlayablePair({ slotKind });
+    list.forEach((t) => {
       if (t.row <= state.maxVisibleRow) {
         t.x = t.targetX + (W / 2 - t.targetX) * 0.28;
         t.y = t.targetY + (520 - t.targetY) * 0.28;
@@ -2107,7 +2180,7 @@ function useShuffle() {
     state.texts.push({
       x: W / 2,
       y: 520,
-      text: "整理重排!",
+      text: "整理出一对!",
       color: "#fffef0",
       stroke: "#235c0b",
       life: 38,
@@ -3247,9 +3320,10 @@ function drawHud() {
   );
 
   // 4. Three Green 3D Pill Tool Buttons with Floating Icons (Eliminate, Shake, Organize)
-  drawGreenToolButton(132, 1138, "消除", "dynamite", state.tools.remove);
-  drawGreenToolButton(588, 1026, "震动", "phone", state.tools.shake);
-  drawGreenToolButton(588, 1188, "整理", "arrows", state.tools.shuffle);
+  const toolsLocked = !!toolBlockReason();
+  drawGreenToolButton(132, 1138, "消除", "dynamite", state.tools.remove, toolsLocked);
+  drawGreenToolButton(588, 1026, "震动", "phone", state.tools.shake, toolsLocked);
+  drawGreenToolButton(588, 1188, "整理", "arrows", state.tools.shuffle, toolsLocked);
   if (state.level === 0 && state.running) {
     drawTutorialGuide();
   }
@@ -3378,13 +3452,14 @@ function drawTutorialGuide() {
   ctx.restore();
 }
 
-function drawGreenToolButton(cx, cy, label, iconType, freeCount) {
+function drawGreenToolButton(cx, cy, label, iconType, freeCount, locked) {
   const bw = 154;
   const bh = 88;
   const bx = cx - bw / 2;
   const by = cy - bh / 2;
 
   ctx.save();
+  if (locked) ctx.globalAlpha = 0.42;
 
   // Outer dark-green pill base & shadow
   ctx.fillStyle = "rgba(18, 48, 88, 0.28)";
@@ -3393,18 +3468,17 @@ function drawGreenToolButton(cx, cy, label, iconType, freeCount) {
 
   // Main lime-green 3D pill body
   const g = ctx.createLinearGradient(bx, by, bx, by + bh);
-  g.addColorStop(0, "#a8e62e");
-  g.addColorStop(0.75, "#92d11e");
-  g.addColorStop(1, "#6ea812");
+  g.addColorStop(0, locked ? "#9aa7b4" : "#a8e62e");
+  g.addColorStop(0.75, locked ? "#7f8c99" : "#92d11e");
+  g.addColorStop(1, locked ? "#667481" : "#6ea812");
   ctx.fillStyle = g;
-  ctx.strokeStyle = "#194709";
-  ctx.lineWidth = 5;
+  ctx.strokeStyle = locked ? "#31404d" : "#194709";
   roundRect(ctx, bx, by, bw, bh, 24);
   ctx.fill();
   ctx.stroke();
 
   // Bottom inner darker green lip
-  ctx.fillStyle = "#6ca614";
+  ctx.fillStyle = locked ? "#667481" : "#6ca614";
   roundRect(ctx, bx + 4, by + bh - 16, bw - 8, 13, 18);
   ctx.fill();
   // Juicy Jelly Crescent Top Highlight Band
@@ -3433,7 +3507,7 @@ function drawGreenToolButton(cx, cy, label, iconType, freeCount) {
     by + 54,
     "900 34px 'PingFang SC', 'Microsoft YaHei', sans-serif",
     "#ffffff",
-    "#143d06",
+    locked ? "#24303a" : "#143d06",
     8
   );
 
@@ -4345,23 +4419,19 @@ function handlePointerDown(p) {
     openMap();
     return;
   }
+  // Tool buttons stay tappable while paused so they can explain why they do not work.
+  const toolButtons = [
+    { x: 132, y: 1138, use: useEliminate },
+    { x: 588, y: 1026, use: useShake },
+    { x: 588, y: 1188, use: useShuffle },
+  ];
+  for (const button of toolButtons) {
+    if (Math.abs(p.x - button.x) <= 84 && Math.abs(p.y - button.y) <= 56) {
+      button.use();
+      return;
+    }
+  }
   if (!state.running) return;
-
-  // Left Bottom Button: 消除 (cx=132, cy=1138)
-  if (Math.abs(p.x - 132) <= 84 && Math.abs(p.y - 1138) <= 56) {
-    useEliminate();
-    return;
-  }
-  // Right Upper Button: 震动 (cx=588, cy=1026)
-  if (Math.abs(p.x - 588) <= 84 && Math.abs(p.y - 1026) <= 56) {
-    useShake();
-    return;
-  }
-  // Right Lower Button: 整理 (cx=588, cy=1188)
-  if (Math.abs(p.x - 588) <= 84 && Math.abs(p.y - 1188) <= 56) {
-    useShuffle();
-    return;
-  }
 
   // Hit-test visible fruits
   const candidates = visibleAliveTiles()
