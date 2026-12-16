@@ -616,7 +616,7 @@ const Rewards = {
           state.running = wasRunning;
           if (onCancel) onCancel();
           if (!state.running && state.slot.length >= SLOT_LIMIT && state.falling.length === 0) {
-            showFailOverlay();
+            setTimeout(showFailOverlay, 0);
           }
         },
       },
