@@ -574,7 +574,6 @@ const Rewards = {
         const closeHandler = (res) => {
           if (res && res.isEnded === false) {
             finish(false);
-            state.running = true;
             state.texts.push({
               x: W / 2,
               y: 460,
@@ -1912,7 +1911,18 @@ function showFailOverlay() {
     const left = MAX_REVIVES_PER_LEVEL - (state.reviveCount || 0);
     actions.push({
       label: `看视频复活(${left})`,
-      action: () => Rewards.grant("复活并移出顶部 3 个水果", revive),
+      action: () => Rewards.grant("复活并移出顶部 3 个水果", () => {
+        hideOverlay();
+        revive();
+        state.texts.push({
+          x: W / 2,
+          y: 430,
+          text: "复活成功",
+          color: "#fffef0",
+          stroke: "#235c0b",
+          life: 42,
+        });
+      }),
     });
   }
   showOverlay("木箱槽已满", "4 个木箱已装满且相邻水果未配对消除。", actions);
