@@ -4380,7 +4380,7 @@ function handlePointerDown(p) {
     for (const box of boxes) {
       if (p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h) {
         Audio.play("pick");
-        if (box.action !== resumeOrFail) Platform.vibrate("light");
+        if (box.action !== resumeOrFail && box.action !== openHomeScreen) Platform.vibrate("light");
         box.action();
         return;
       }
