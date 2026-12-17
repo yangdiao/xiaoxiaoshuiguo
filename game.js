@@ -1844,6 +1844,12 @@ function resolveSlot() {
   maybeFailFullSlot();
 }
 
+function resumeOrFail() {
+  hideOverlay();
+  state.running = true;
+  maybeFailFullSlot();
+}
+
 function maybeFailFullSlot() {
   if (!state.running || state.modal || state.homeMenu) return;
   if (state.slot.length < SLOT_LIMIT || state.falling.length > 0) return;
@@ -2313,7 +2319,7 @@ function openDailyCheckin() {
   });
   actions.push({
     label: "进入游戏",
-    action: () => { hideOverlay(); state.running = true; },
+    action: resumeOrFail,
   });
 
   showOverlay(
@@ -2363,10 +2369,7 @@ function openFruitBook() {
   });
   actions.push({
     label: "继续闯关",
-    action: () => {
-      hideOverlay();
-      state.running = true;
-    },
+    action: resumeOrFail,
   });
 
   showOverlay(
@@ -2427,7 +2430,7 @@ function openSettings() {
   }
   actions.push({
     label: "继续游戏",
-    action: () => { state.running = true; hideOverlay(); },
+    action: resumeOrFail,
   });
   showOverlay(
     "游戏设置",
@@ -2442,7 +2445,7 @@ function openAgeNotice() {
     "适龄提示（8+）",
     "（1）本游戏是一款休闲益智类游戏，适用于年满8周岁及以上的用户，建议未成年人在家长监护下使用游戏产品。\n（2）本游戏基于幻想虚构故事背景，画面采用卡通风格，色彩明快，配乐欢快，无基于历史和现实事件的改编内容。\n（3）本游戏没有设置用户实名认证系统和付费系统。\n（4）本游戏以趣味水果消除为游戏主题。游戏有助于用户锻炼手眼协调能力、空间观察力与逻辑思维能力，调动用户的积极情绪，培养抗挫与规划意识。",
     [
-      { label: "我知道了", action: () => { state.running = true; hideOverlay(); } },
+      { label: "我知道了", action: resumeOrFail },
     ]
   );
 }
@@ -2465,7 +2468,7 @@ function openMap() {
   actions.push({
     label: "返回游戏",
     style: "secondary",
-    action: () => { state.running = true; hideOverlay(); },
+    action: resumeOrFail,
   });
   showOverlay("选择关卡", `已解锁 ${save.unlocked} / ${LEVELS.length} 关（第1关教学 · 逐关递增挑战）`, actions);
 }
