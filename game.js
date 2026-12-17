@@ -271,8 +271,7 @@ function loadSave() {
       stars: raw.stars && typeof raw.stars === "object" ? raw.stars : {},
       fruitStats: raw.fruitStats && typeof raw.fruitStats === "object" ? raw.fruitStats : {},
       claimedFruits: raw.claimedFruits && typeof raw.claimedFruits === "object" ? raw.claimedFruits : {},
-      lastSignDate: raw.lastSignDate || "",
-      signDays: typeof raw.signDays === "number" ? raw.signDays : 0,
+
     };
   }
   // Default start on Level 1 (tutorial) with Level 1 & 2 both unlocked
@@ -283,8 +282,7 @@ function loadSave() {
     stars: {},
     fruitStats: {},
     claimedFruits: {},
-    lastSignDate: "",
-    signDays: 0,
+
   };
 }
 
@@ -296,8 +294,7 @@ function writeSave() {
     stars: save.stars,
     fruitStats: save.fruitStats,
     claimedFruits: save.claimedFruits,
-    lastSignDate: save.lastSignDate,
-    signDays: save.signDays,
+
   });
 }
 
@@ -2267,50 +2264,7 @@ function shareVictory(levelNum, elapsedSec, beatPct, nextLevel) {
   );
 }
 
-function getTodayKey() {
-  const d = new Date();
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-}
 
-function openDailyCheckin() {
-  state.running = false;
-  state.homeMenu = null;
-  const today = getTodayKey();
-  const signedToday = save.lastSignDate === today;
-  const dayNum = (save.signDays % 7) + (signedToday ? 0 : 1);
-
-  const actions = [];
-  if (!signedToday) {
-    actions.push({
-      label: "今日签到",
-      action: () => {
-        save.lastSignDate = today;
-        save.signDays = (save.signDays || 0) + 1;
-        writeSave();
-        Audio.play("win");
-        Platform.vibrate("medium");
-        openDailyCheckin();
-      },
-    });
-  }
-  actions.push({
-    label: "返回主页",
-    style: "secondary",
-    action: openHomeScreen,
-  });
-  actions.push({
-    label: "进入游戏",
-    action: resumeOrFail,
-  });
-
-  showOverlay(
-    "每日签到有礼",
-    signedToday
-      ? `今日已签到（累计签到 ${save.signDays} 天）！\n明天再来，连续签到会保留。`
-      : `今天是连续签到第 ${dayNum} 天。\n点一次即可记录今日签到。`,
-    actions
-  );
-}
 
 function openFruitBook() {
   state.running = false;
@@ -3945,16 +3899,16 @@ function drawHomeScreen() {
     },
   });
 
-  // 3 Sub-buttons row: 每日签到 / 鲜果图鉴 / 选关地图
+  // Home actions: 鲜果图鉴 / 选关地图
   const subButtons = [
-    { label: "每日签到", action: openDailyCheckin, badge: save.lastSignDate !== getTodayKey() },
+
     { label: "鲜果图鉴", action: openFruitBook, badge: false },
     { label: "选关地图", action: () => { state.homeMenu = null; openMap(); }, badge: false },
   ];
   const subW = 144;
   const subH = 64;
   const subGap = 18;
-  const subStartX = (W - (subW * 3 + subGap * 2)) / 2;
+  const subStartX = (W - (subW * subButtons.length + subGap * (subButtons.length - 1))) / 2;
   const subY = cardY + 272;
 
   subButtons.forEach((sb, idx) => {
@@ -4339,7 +4293,7 @@ function handlePointerDown(p) {
       return;
     }
     if (Math.abs(p.x - 616) <= 78 && Math.abs(p.y - topY) <= 28) {
-      openDailyCheckin();
+      openFruitBook();
       return;
     }
     const boxes = state.homeMenu.hitBoxes || [];
@@ -4367,7 +4321,7 @@ function handlePointerDown(p) {
   }
   // Top-right Coin Pill (tap to open Daily Checkin / Fruit Book)
   if (Math.abs(p.x - 616) <= 78 && Math.abs(p.y - topY) <= 28) {
-    openDailyCheckin();
+    openFruitBook();
     return;
   }
   // Top-center level title (tap to switch level quickly)
