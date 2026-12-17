@@ -34,10 +34,7 @@ const SLOT_LIMIT = 4;
 const CLEAR_COUNT = 2;
 const COMBO_WINDOW = 2200;
 const SAVE_KEY = "xiaoxiaoshuiguo-save-v1";
-const TOOL_COST = 500;
 const MAX_REVIVES_PER_LEVEL = 3;
-const MAX_COIN_TOOLS_PER_LEVEL = 1;
-const BOOK_REWARD = 30;
 
 const IMAGE_NAMES = [
   "bg", "funnel", "slot", "title", "btn", "gear", "coin", "clear"
@@ -270,7 +267,7 @@ function loadSave() {
     return {
       level: Math.max(0, Math.min(LEVELS.length - 1, raw.level || 0)),
       unlocked: Math.max(2, Math.min(LEVELS.length, raw.unlocked)),
-      coins: typeof raw.coins === "number" ? raw.coins : 100,
+
       stars: raw.stars && typeof raw.stars === "object" ? raw.stars : {},
       fruitStats: raw.fruitStats && typeof raw.fruitStats === "object" ? raw.fruitStats : {},
       claimedFruits: raw.claimedFruits && typeof raw.claimedFruits === "object" ? raw.claimedFruits : {},
@@ -282,7 +279,7 @@ function loadSave() {
   return {
     level: 0,
     unlocked: 2,
-    coins: 100,
+
     stars: {},
     fruitStats: {},
     claimedFruits: {},
@@ -295,7 +292,7 @@ function writeSave() {
   Platform.setStorage(SAVE_KEY, {
     level: save.level,
     unlocked: save.unlocked,
-    coins: state.coins,
+
     stars: save.stars,
     fruitStats: save.fruitStats,
     claimedFruits: save.claimedFruits,
@@ -645,14 +642,14 @@ const AMBIENT_SNOW = Array.from({ length: 26 }, (_, i) => ({
 
 const state = {
   level: save.level,
-  coins: save.coins,
+
   total: 0,
   cleared: 0,
   combo: 0,
   lastClearAt: 0,
   startedAt: 0,
   reviveCount: 0,
-  coinToolsUsed: 0,
+
   tools: { remove: 0, shake: 0, shuffle: 0 },
   tiles: [],
   slot: [],
@@ -1411,7 +1408,7 @@ function startLevel(index) {
   state.lastClearAt = 0;
   state.startedAt = nowMs();
   state.reviveCount = 0;
-  state.coinToolsUsed = 0;
+
   state.tools = state.level === 0
     ? { remove: 1, shake: 1, shuffle: 1 }
     : { remove: 0, shake: 0, shuffle: 0 };
@@ -1720,9 +1717,7 @@ function resolveSlot() {
     state.combo = now - state.lastClearAt <= COMBO_WINDOW ? state.combo + 1 : 1;
     state.lastClearAt = now;
 
-    const reward = 3 * state.combo;
-    state.coins += reward;
-    save.coins = state.coins;
+
     writeSave();
 
     const burstX = W / 2;
@@ -1786,7 +1781,7 @@ function resolveSlot() {
     state.texts.push({
       x: W / 2,
       y: burstY - 36,
-      text: state.combo > 1 ? `连消 x${state.combo}  ${fruitName}+${reward}` : `${fruitName}消除! +${reward}`,
+      text: state.combo > 1 ? `连消 x${state.combo}  ${fruitName}` : `${fruitName}消除!`,
       color: state.combo > 2 ? "#ffe838" : "#fffef0",
       stroke: "#4a5d13",
       life: 46,
@@ -1812,9 +1807,8 @@ function resolveSlot() {
       const elapsedSec = (now - state.startedAt) / 1000;
       const par = LEVELS[state.level].parSec;
       const stars = elapsedSec <= par ? 3 : elapsedSec <= par * 1.45 ? 2 : 1;
-      const bonus = stars * 10;
-      state.coins += bonus;
-      save.coins = state.coins;
+
+
       const clearedLevel = state.level;
       const nextLevel = (clearedLevel + 1) % LEVELS.length;
       save.stars[clearedLevel] = Math.max(stars, save.stars[clearedLevel] || 0);
@@ -1828,7 +1822,7 @@ function resolveSlot() {
       setTimeout(() => {
         showOverlay(
           `第 ${clearedLevel + 1} 关通关！`,
-          `用时 ${elapsedSec.toFixed(1)} 秒 · 击败全国 ${beatPct}% 玩家！\n通关星级奖励 +${bonus} 金币（当前金币：${state.coins}）`,
+          `用时 ${elapsedSec.toFixed(1)} 秒 · 击败全国 ${beatPct}% 玩家！\n获得 ${stars} 星评价`,
           [
             { label: "炫耀战绩", style: "secondary", action: () => shareVictory(clearedLevel + 1, elapsedSec, beatPct, nextLevel) },
             { label: "鲜果图鉴", style: "secondary", action: openFruitBook },
@@ -2015,14 +2009,7 @@ function spendOrGrant(toolKey, label, effect) {
     effect();
     return;
   }
-  if ((state.coinToolsUsed || 0) < MAX_COIN_TOOLS_PER_LEVEL && state.coins >= TOOL_COST) {
-    state.coins -= TOOL_COST;
-    state.coinToolsUsed = (state.coinToolsUsed || 0) + 1;
-    save.coins = state.coins;
-    writeSave();
-    effect();
-    return;
-  }
+
   state.running = false;
   Rewards.grant(label, () => {
     state.running = true;
@@ -2269,13 +2256,11 @@ function shareVictory(levelNum, elapsedSec, beatPct, nextLevel) {
       });
     } catch (_) {}
   }
-  state.coins += 30;
-  save.coins = state.coins;
-  writeSave();
+
   Audio.play("tool");
   showOverlay(
-    "分享成功 +30金币",
-    `战绩卡片已生成：「第${levelNum}关 · ${elapsedSec.toFixed(1)}秒 · 超越全国 ${beatPct}% 玩家」\n获得分享奖励 +30 金币！`,
+    "分享成功",
+    `战绩卡片已生成：「第${levelNum}关 · ${elapsedSec.toFixed(1)}秒 · 超越全国 ${beatPct}% 玩家」`,
     [
       { label: "继续下一关", action: () => startLevel(nextLevel) },
     ]
@@ -2293,18 +2278,14 @@ function openDailyCheckin() {
   const today = getTodayKey();
   const signedToday = save.lastSignDate === today;
   const dayNum = (save.signDays % 7) + (signedToday ? 0 : 1);
-  const rewardCoins = 15 + dayNum * 5;
 
   const actions = [];
   if (!signedToday) {
     actions.push({
-      label: `签到领 +${rewardCoins}币`,
+      label: "今日签到",
       action: () => {
         save.lastSignDate = today;
         save.signDays = (save.signDays || 0) + 1;
-        state.coins += rewardCoins;
-        save.coins = state.coins;
-
         writeSave();
         Audio.play("win");
         Platform.vibrate("medium");
@@ -2325,8 +2306,8 @@ function openDailyCheckin() {
   showOverlay(
     "每日签到有礼",
     signedToday
-      ? `今日已签到（累计签到 ${save.signDays} 天）！\n已领取签到金币，明天再来可领更多奖励。`
-      : `连续签到第 ${dayNum} 天奖励：+${rewardCoins} 金币。\n每日登录均可免费领取，助力通关。`,
+      ? `今日已签到（累计签到 ${save.signDays} 天）！\n明天再来，连续签到会保留。`
+      : `今天是连续签到第 ${dayNum} 天。\n点一次即可记录今日签到。`,
     actions
   );
 }
@@ -2350,11 +2331,10 @@ function openFruitBook() {
   if (claimableKind !== -1) {
     const fname = FRUITS[claimableKind].name;
     actions.push({
-      label: `领${fname}+${BOOK_REWARD}币`,
+      label: `点亮${fname}`,
       action: () => {
         save.claimedFruits[claimableKind] = true;
-        state.coins += BOOK_REWARD;
-        save.coins = state.coins;
+
         writeSave();
         Audio.play("win");
         Platform.vibrate("medium");
@@ -2374,7 +2354,7 @@ function openFruitBook() {
 
   showOverlay(
     `鲜果图鉴 (${unlockedKinds}/${totalKinds})`,
-    `累计消除满 6 颗同款鲜果，即可点亮金卡领取 +${BOOK_REWARD} 金币大奖！`,
+    `累计消除满 6 颗同款鲜果，即可点亮这张金卡。`,
     actions,
     { kind: "fruitBook" }
   );
@@ -2414,14 +2394,13 @@ function openSettings() {
   ];
   if (!Platform.sidebarClaimed) {
     actions.push({
-      label: "入口有礼 +100币",
+      label: "入口有礼",
       action: () => {
         if (Platform.api && typeof Platform.api.navigateToScene === "function") {
           try { Platform.api.navigateToScene({ scene: "sidebar" }); } catch (_) {}
         }
         Platform.sidebarClaimed = true;
-        state.coins += 100;
-        save.coins = state.coins;
+
         writeSave();
         Audio.play("win");
         openSettings();
@@ -2434,7 +2413,7 @@ function openSettings() {
   });
   showOverlay(
     "游戏设置",
-    `当前金币：${state.coins}   |   已解锁：${save.unlocked}/${LEVELS.length} 关\n抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。\n适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。`,
+    `已解锁：${save.unlocked}/${LEVELS.length} 关\n抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。\n适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。`,
     actions
   );
 }
@@ -3233,47 +3212,7 @@ function drawAgeBadge(x, y) {
   ctx.restore();
 }
 
-function drawCoinPill(x, y) {
-  ctx.save();
-  const pw = 148;
-  const ph = 46;
-  ctx.fillStyle = "rgba(255, 255, 255, 0.88)";
-  ctx.strokeStyle = "#2b5209";
-  ctx.lineWidth = 3.5;
-  roundRect(ctx, x - pw / 2, y - ph / 2, pw, ph, 23);
-  ctx.fill();
-  ctx.stroke();
 
-  // Glossy gold coin icon (uses icon_coin.png if present)
-  const cx = x - pw / 2 + 25;
-  const cy = y;
-  const coinImg = imgReady("icon_coin");
-  if (coinImg) {
-    ctx.drawImage(coinImg, cx - 17, cy - 17, 34, 34);
-  } else {
-    const cg = ctx.createRadialGradient(cx - 4, cy - 4, 2, cx, cy, 16);
-    cg.addColorStop(0, "#fff68f");
-    cg.addColorStop(0.6, "#ffc81c");
-    cg.addColorStop(1, "#cc7a00");
-    ctx.fillStyle = cg;
-    ctx.strokeStyle = "#6e3b00";
-    ctx.lineWidth = 2.8;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 15, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
-  drawOutlinedText(
-    `${state.coins}`,
-    x + 14,
-    y + 1,
-    "900 23px 'PingFang SC', 'Microsoft YaHei', sans-serif",
-    "#ffe038",
-    "#5c3204",
-    5.5
-  );
-  ctx.restore();
-}
 
 function drawHud() {
   const topY = 118 + Platform.safeTop;
@@ -3281,7 +3220,7 @@ function drawHud() {
   drawGearButton(64, topY);
   drawAgeBadge(132, topY);
 
-  // 2. Top-Center Level Title: "第2关" with white fill & olive-green thick outline
+
   drawOutlinedText(
     `第${state.level + 1}关`,
     W / 2,
@@ -3293,7 +3232,7 @@ function drawHud() {
   );
 
   // 2b. Top-Right Coin Pill (tap to open Daily Checkin / Fruit Book)
-  drawCoinPill(616, topY);
+
   // 3. Left & Right Slope Stats: "进度 / 0%" and "剩余 / 174"
   const remain = Math.max(0, state.total - state.cleared);
   const pct = state.total ? Math.floor((state.cleared / state.total) * 100) : 0;
@@ -3538,7 +3477,7 @@ function drawGreenToolButton(cx, cy, label, iconType, freeCount, locked) {
   ctx.fill();
   ctx.stroke();
   drawOutlinedText(
-    freeCount > 0 ? `免费` : ((state.coinToolsUsed || 0) < MAX_COIN_TOOLS_PER_LEVEL ? `${TOOL_COST}币` : `视频`),
+    freeCount > 0 ? `免费` : `视频`,
     badgeX,
     badgeY - 1,
     "900 15px 'PingFang SC', 'Microsoft YaHei', sans-serif",
@@ -3871,7 +3810,7 @@ function drawHomeScreen() {
   const topY = 118 + Platform.safeTop;
   drawGearButton(64, topY);
   drawAgeBadge(132, topY);
-  drawCoinPill(616, topY);
+
 
   const logoImg = imgReady("logo_title");
   if (logoImg) {
@@ -4244,7 +4183,7 @@ function drawCanvasModal() {
       ctx.textAlign = "center";
       ctx.fillText(count > 0 ? fr.name : "???", rx + cellW / 2, ry + 82);
 
-      const statusText = claimed ? "已领奖" : canClaim ? `点击领${BOOK_REWARD}币` : `${Math.min(6, count)}/6`;
+      const statusText = claimed ? "已点亮" : canClaim ? "点击点亮" : `${Math.min(6, count)}/6`;
       ctx.font = "700 13px 'PingFang SC', 'Microsoft YaHei', sans-serif";
       ctx.fillStyle = claimed ? "#529e14" : canClaim ? "#d95008" : "#6c7f92";
       ctx.fillText(statusText, rx + cellW / 2, ry + 102);
@@ -4257,8 +4196,8 @@ function drawCanvasModal() {
           h: cellH,
           action: () => {
             save.claimedFruits[idx] = true;
-            state.coins += BOOK_REWARD;
-            save.coins = state.coins;
+
+
             writeSave();
             Audio.play("win");
             Platform.vibrate("medium");
