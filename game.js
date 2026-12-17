@@ -3005,7 +3005,7 @@ function drawBoard() {
 
   // Advance continuous 2D circle physics for all active waiting fruits on the board
   const activeList = aliveTiles();
-  stepPilePhysics(activeList, state.level, false);
+  if (!state.modal) stepPilePhysics(activeList, state.level, false);
 
   // Clip fruit pile cleanly to the upper ice field (y >= 148) so reserve rows wait unseen above header
   ctx.save();
