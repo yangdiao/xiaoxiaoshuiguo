@@ -1693,7 +1693,7 @@ function updateFalling() {
       }
     }
   }
-  if (entered) resolveSlot();
+  if (entered || state.slot.length >= SLOT_LIMIT) resolveSlot();
 }
 
 function resolveSlot() {
@@ -1841,11 +1841,15 @@ function resolveSlot() {
     }
   }
 
-  if (state.slot.length >= SLOT_LIMIT && state.falling.length === 0) {
-    state.running = false;
-    Audio.play("fail");
-    setTimeout(showFailOverlay, 200);
-  }
+  maybeFailFullSlot();
+}
+
+function maybeFailFullSlot() {
+  if (!state.running || state.modal || state.homeMenu) return;
+  if (state.slot.length < SLOT_LIMIT || state.falling.length > 0) return;
+  state.running = false;
+  Audio.play("fail");
+  showFailOverlay();
 }
 
 function pushToolNotice(text) {
