@@ -644,6 +644,7 @@ const state = {
   cleared: 0,
   combo: 0,
   lastClearAt: 0,
+  lastPickAt: 0,
   startedAt: 0,
   reviveCount: 0,
 
@@ -1048,7 +1049,7 @@ function solvePileEquilibrium(tileList, levelIndex = state.level) {
  * - Outcome B (`escaped: false`): It gets wedged in a genuine 2-fruit V-pocket (or dead-end against wall)
  *   -> settles into that exact pocket `(finalX, finalY)` and is 100% locked (0 movement on repeat clicks!).
  */
-function simulatePachinkoDrop(tile, pool) {
+function simulatePachinkoDrop(tile, pool, depth) {
   const r1 = tile.physR || getFruitPhysR(tile.kind);
   const minX = 48;
   const maxX = W - 48;
@@ -1205,6 +1206,36 @@ function simulatePachinkoDrop(tile, pool) {
   const startX = tile.targetX || tile.x;
   const startY = tile.targetY || tile.y;
   const droppedDist = Math.round(Math.hypot(x - startX, y - startY));
+  // A slide can finish on the floor without taking the early return. That fruit has escaped.
+  if (y >= getPileFloorY(x, r1) - 5) {
+    return {
+      escaped: true,
+      finalX: Math.round(x),
+      finalY: Math.round(y),
+      droppedDist,
+      blockers: touchedBlockers,
+    };
+  }
+  // The first pass can stop where a fresh check from that spot would still fall.
+  // Continue from the settled position so one tap matches what the next tap would do.
+  if ((depth || 0) < 4 && droppedDist >= 8) {
+    const settled = Object.assign({}, tile, {
+      x: Math.round(x),
+      y: Math.round(y),
+      targetX: Math.round(x),
+      targetY: Math.round(y),
+    });
+    const again = simulatePachinkoDrop(settled, pool, (depth || 0) + 1);
+    if (again.escaped) {
+      return {
+        escaped: true,
+        finalX: again.finalX,
+        finalY: again.finalY,
+        droppedDist: Math.round(Math.hypot(again.finalX - startX, again.finalY - startY)),
+        blockers: touchedBlockers.concat(again.blockers || []),
+      };
+    }
+  }
   return {
     escaped: false,
     finalX: Math.round(x),
@@ -1403,6 +1434,7 @@ function startLevel(index) {
   state.cleared = 0;
   state.combo = 0;
   state.lastClearAt = 0;
+  state.lastPickAt = 0;
   state.startedAt = nowMs();
   state.reviveCount = 0;
 
@@ -1551,6 +1583,7 @@ function pickTile(tile) {
 
   // Escaped! Launch fruit with real Pachinko pinball deflection around board fruits + V-slope rolling + chute
   tile.falling = true;
+  state.lastPickAt = nowMs();
   Audio.play("pick");
   Platform.vibrate("light");
   const destIdx = state.slot.length + state.falling.length;
@@ -1711,7 +1744,12 @@ function resolveSlot() {
     save.fruitStats[clearedKind] = (save.fruitStats[clearedKind] || 0) + CLEAR_COUNT;
 
     const now = nowMs();
-    state.combo = now - state.lastClearAt <= COMBO_WINDOW ? state.combo + 1 : 1;
+    const pickAt = state.lastPickAt || 0;
+    const tappedAfterClear = state.lastClearAt > 0 && pickAt > state.lastClearAt;
+    const inWindow = tappedAfterClear
+      ? pickAt - state.lastClearAt <= COMBO_WINDOW
+      : state.lastClearAt > 0 && now - state.lastClearAt <= COMBO_WINDOW;
+    state.combo = inWindow ? state.combo + 1 : 1;
     state.lastClearAt = now;
 
 
